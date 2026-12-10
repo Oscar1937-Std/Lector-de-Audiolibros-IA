@@ -150,6 +150,7 @@ public class MainActivity extends Activity implements TtsService.Listener {
     @Override public void onItemStart(String key) { js("window.__native&&__native.onStart(" + q(key) + ")"); }
     @Override public void onRange(String key, int start, int end) { js("window.__native&&__native.onRange(" + q(key) + "," + start + "," + end + ")"); }
     @Override public void onStopped(String reason) { js("window.__native&&__native.onStop(" + q(reason) + ")"); }
+    @Override public void onState(boolean playing) { js("window.__native&&__native.onState&&__native.onState(" + playing + ")"); }
     static String q(String s) { return org.json.JSONObject.quote(s == null ? "" : s); }
 
     /** Lo que la página puede pedir a Android. */
@@ -161,6 +162,8 @@ public class MainActivity extends Activity implements TtsService.Listener {
             if (Build.VERSION.SDK_INT >= 26) startForegroundService(i); else startService(i);
         }
         @JavascriptInterface public void stop() { TtsService.stopNow(MainActivity.this); }
+        @JavascriptInterface public void pause() { TtsService.pauseNow(); }
+        @JavascriptInterface public boolean isActive() { return TtsService.isActive(); }
         @JavascriptInterface public boolean isPlaying() { return TtsService.instance != null && TtsService.instance.isPlaying(); }
         @JavascriptInterface public String position(String bookId) { return TtsService.lastPosition(MainActivity.this, bookId); }
         @JavascriptInterface public String voices() { return TtsService.voicesJson(); }

@@ -294,5 +294,43 @@ const Parsers = (() => {
     return { title, lang: es > en ? 'es' : 'en', blocks, chapters };
   }
 
-  return { parseEpub, parsePdf, norm };
+  // ---------------- Portadas ----------------
+  async function thumb(src) {
+    // src: Blob o canvas; devuelve una miniatura JPEG (data URL) de ~240 px de ancho
+    let img = src;
+    if (src instanceof Blob) img = await createImageBitmap(src);
+    const w = 240, h = Math.round(w * (img.height / img.width)) || 340;
+    const c = document.createElement('canvas'); c.width = w; c.height = Math.min(h, 480);
+    c.getContext('2d').drawImage(img, 0, 0, w, h);
+    return c.toDataURL('image/jpeg', 0.8);
+  }
+  async function coverEpub(buf) {
+    const zip = await JSZip.loadAsync(buf);
+    const container = parseXml(await zip.file('META-INF/container.xml').async('string'), 'application/xml');
+    const opfPath = byLocal(container, 'rootfile')[0].getAttribute('full-path');
+    const opf = parseXml(await zip.file(opfPath).async('string'), 'application/xml');
+    const items = byLocal(opf, 'item');
+    const metaCover = byLocal(opf, 'meta').find(m => m.getAttribute('name') === 'cover');
+    let it = items.find(i => /cover-image/.test(i.getAttribute('properties') || ''))
+      || (metaCover && items.find(i => i.getAttribute('id') === metaCover.getAttribute('content')))
+      || items.find(i => /cover/i.test(i.getAttribute('id') + ' ' + i.getAttribute('href')) && /^image\//.test(i.getAttribute('media-type') || ''));
+    if (!it || !/^image\//.test(it.getAttribute('media-type') || '')) return null;
+    const f = zip.file(resolvePath(opfPath, it.getAttribute('href'))); if (!f) return null;
+    const blob = new Blob([await f.async('arraybuffer')], { type: it.getAttribute('media-type') });
+    return thumb(blob);
+  }
+  async function coverPdf(buf) {
+    const pdfjs = await import('./lib/pdf.min.mjs');
+    pdfjs.GlobalWorkerOptions.workerSrc = new URL('./lib/pdf.worker.min.mjs', document.baseURI).href;
+    const doc = await pdfjs.getDocument({ data: new Uint8Array(buf), isEvalSupported: false }).promise;
+    const page = await doc.getPage(1);
+    const vp0 = page.getViewport({ scale: 1 }), vp = page.getViewport({ scale: 240 / vp0.width });
+    const c = document.createElement('canvas'); c.width = Math.round(vp.width); c.height = Math.round(vp.height);
+    const ctx = c.getContext('2d'); ctx.fillStyle = '#fff'; ctx.fillRect(0, 0, c.width, c.height);
+    await page.render({ canvasContext: ctx, viewport: vp }).promise;
+    doc.destroy();
+    return thumb(c);
+  }
+
+  return { parseEpub, parsePdf, coverEpub, coverPdf, norm };
 })();

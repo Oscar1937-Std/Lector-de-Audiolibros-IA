@@ -5,8 +5,16 @@ import android.app.NotificationChannel;
 import android.app.NotificationManager;
 import android.app.PendingIntent;
 import android.app.Service;
+import android.content.BroadcastReceiver;
 import android.content.Context;
 import android.content.Intent;
+import android.content.IntentFilter;
+import android.media.AudioAttributes;
+import android.media.AudioFocusRequest;
+import android.media.AudioManager;
+import android.media.MediaMetadata;
+import android.media.session.MediaSession;
+import android.media.session.PlaybackState;
 import android.content.SharedPreferences;
 import android.content.pm.ServiceInfo;
 import android.os.Build;
@@ -35,10 +43,15 @@ public class TtsService extends Service {
         void onItemStart(String key);
         void onRange(String key, int start, int end);
         void onStopped(String reason);
+        void onState(boolean playing);
     }
 
     static final String ACTION_PLAY = "lector.PLAY";
     static final String ACTION_STOP = "lector.STOP";
+    static final String ACTION_TOGGLE = "lector.TOGGLE";
+    static final String ACTION_NEXT = "lector.NEXT";
+    static final String ACTION_PREV = "lector.PREV";
+    static final String ACTION_PAUSE = "lector.PAUSE";
     static final String CHANNEL = "lectura";
     static final String PREFS = "lector";
 
@@ -52,8 +65,23 @@ public class TtsService extends Service {
 
     private final Handler main = new Handler(Looper.getMainLooper());
     private TextToSpeech tts;
-    private boolean ttsReady, playing;
+    private boolean ttsReady, playing, active, resumeOnFocus;
     private PowerManager.WakeLock wake;
+    private MediaSession session;
+    private AudioManager audio;
+    private AudioFocusRequest focusReq;
+    private int seq;
+    private String bookTitle = "";
+    private final List<String> chapterTitles = new ArrayList<>();
+    private boolean noisyRegistered;
+    private final BroadcastReceiver noisy = new BroadcastReceiver() {
+        @Override public void onReceive(Context c, Intent i) { if (AudioManager.ACTION_AUDIO_BECOMING_NOISY.equals(i.getAction())) pauseReading(); }
+    };
+    private final AudioManager.OnAudioFocusChangeListener focusListener = change -> main.post(() -> {
+        if (change == AudioManager.AUDIOFOCUS_LOSS) { resumeOnFocus = false; pauseReading(); }
+        else if (change == AudioManager.AUDIOFOCUS_LOSS_TRANSIENT) { if (playing) { resumeOnFocus = true; pauseReading(); } }
+        else if (change == AudioManager.AUDIOFOCUS_GAIN && resumeOnFocus) { resumeOnFocus = false; resumeReading(); }
+    });
 
     private static class Item { String key, text, lang, voice; int ch; }
     private final List<Item> items = new ArrayList<>();
@@ -133,6 +161,11 @@ public class TtsService extends Service {
         TtsService s = instance;
         if (s != null) s.main.post(() -> s.finish("user"));
     }
+    static void pauseNow() {
+        TtsService s = instance;
+        if (s != null) s.main.post(s::pauseReading);
+    }
+    static boolean isActive() { TtsService s = instance; return s != null && s.active; }
 
     private static void applyVoice(TextToSpeech t, String lang, String voice) {
         if (voice != null && !voice.isEmpty() && t.getVoices() != null) {
@@ -148,7 +181,93 @@ public class TtsService extends Service {
         PowerManager pm = (PowerManager) getSystemService(POWER_SERVICE);
         wake = pm.newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "lector:lectura");
         wake.setReferenceCounted(false);
+        audio = (AudioManager) getSystemService(AUDIO_SERVICE);
+        session = new MediaSession(this, "LectorEnVoz");
+        session.setCallback(new MediaSession.Callback() {
+            @Override public void onPlay() { resumeReading(); }
+            @Override public void onPause() { pauseReading(); }
+            @Override public void onStop() { finish("user"); }
+            @Override public void onSkipToNext() { skip(1); }
+            @Override public void onSkipToPrevious() { skip(-1); }
+            @Override public void onFastForward() { skip(1); }
+            @Override public void onRewind() { skip(-1); }
+        });
+        session.setSessionActivity(PendingIntent.getActivity(this, 0, new Intent(this, MainActivity.class), piFlags()));
         recreateTts();
+    }
+
+    private static int piFlags() { return PendingIntent.FLAG_UPDATE_CURRENT | (Build.VERSION.SDK_INT >= 23 ? PendingIntent.FLAG_IMMUTABLE : 0); }
+
+    private boolean requestFocus() {
+        AudioAttributes attrs = new AudioAttributes.Builder().setUsage(AudioAttributes.USAGE_MEDIA).setContentType(AudioAttributes.CONTENT_TYPE_SPEECH).build();
+        if (Build.VERSION.SDK_INT >= 26) {
+            if (focusReq == null) focusReq = new AudioFocusRequest.Builder(AudioManager.AUDIOFOCUS_GAIN).setAudioAttributes(attrs)
+                    .setOnAudioFocusChangeListener(focusListener, main).setWillPauseWhenDucked(false).build();
+            return audio.requestAudioFocus(focusReq) == AudioManager.AUDIOFOCUS_REQUEST_GRANTED;
+        }
+        return audio.requestAudioFocus(focusListener, AudioManager.STREAM_MUSIC, AudioManager.AUDIOFOCUS_GAIN) == AudioManager.AUDIOFOCUS_REQUEST_GRANTED;
+    }
+    private void abandonFocus() {
+        if (Build.VERSION.SDK_INT >= 26) { if (focusReq != null) audio.abandonAudioFocusRequest(focusReq); }
+        else audio.abandonAudioFocus(focusListener);
+    }
+    private void setNoisy(boolean on) {
+        if (on && !noisyRegistered) { registerReceiver(noisy, new IntentFilter(AudioManager.ACTION_AUDIO_BECOMING_NOISY)); noisyRegistered = true; }
+        else if (!on && noisyRegistered) { try { unregisterReceiver(noisy); } catch (Exception ignored) { } noisyRegistered = false; }
+    }
+
+    // ---- reproducción: pausa conservando la posición, como un reproductor de música ----
+    void pauseReading() {
+        if (!active || !playing) return;
+        playing = false; seq++;
+        if (tts != null) tts.stop();
+        if (wake.isHeld()) wake.release();
+        setNoisy(false);
+        updateSession();
+        Listener l = listener; if (l != null) l.onState(false);
+    }
+    void resumeReading() {
+        if (!active || playing || items.isEmpty()) return;
+        requestFocus();
+        playing = true; errors = 0;
+        wake.acquire(12 * 60 * 60 * 1000L);
+        setNoisy(true);
+        updateSession();
+        Listener l = listener; if (l != null) l.onState(true);
+        speakCurrent();
+    }
+    void skip(int dir) {
+        if (!active || items.isEmpty()) return;
+        idx = Math.max(0, Math.min(items.size() - 1, idx + dir));
+        seq++;
+        if (tts != null) tts.stop();
+        Item it = items.get(idx);
+        getSharedPreferences(PREFS, MODE_PRIVATE).edit().putString("pos_" + bookId, it.key).apply();
+        Listener l = listener; if (l != null) l.onItemStart(it.key);
+        updateSession();
+        if (playing) speakCurrent();
+    }
+
+    private String chapterTitle() {
+        if (items.isEmpty() || idx >= items.size()) return bookTitle;
+        int c = items.get(idx).ch;
+        return c >= 0 && c < chapterTitles.size() ? chapterTitles.get(c) : bookTitle;
+    }
+
+    private void updateSession() {
+        long actions = PlaybackState.ACTION_PLAY | PlaybackState.ACTION_PAUSE | PlaybackState.ACTION_PLAY_PAUSE | PlaybackState.ACTION_STOP
+                | PlaybackState.ACTION_SKIP_TO_NEXT | PlaybackState.ACTION_SKIP_TO_PREVIOUS | PlaybackState.ACTION_FAST_FORWARD | PlaybackState.ACTION_REWIND;
+        session.setPlaybackState(new PlaybackState.Builder().setActions(actions)
+                .setState(playing ? PlaybackState.STATE_PLAYING : PlaybackState.STATE_PAUSED, PlaybackState.PLAYBACK_POSITION_UNKNOWN, playing ? 1f : 0f).build());
+        session.setMetadata(new MediaMetadata.Builder()
+                .putString(MediaMetadata.METADATA_KEY_TITLE, chapterTitle())
+                .putString(MediaMetadata.METADATA_KEY_ARTIST, bookTitle)
+                .putString(MediaMetadata.METADATA_KEY_ALBUM, bookTitle).build());
+        session.setActive(active);
+        if (active) {
+            NotificationManager nm = (NotificationManager) getSystemService(NOTIFICATION_SERVICE);
+            nm.notify(7, buildNotification());
+        }
     }
 
     private void recreateTts() {
@@ -158,6 +277,7 @@ public class TtsService extends Service {
             ttsReady = status == TextToSpeech.SUCCESS;
             if (!ttsReady) { finish("engine"); return; }
             tts.setOnUtteranceProgressListener(progress);
+            tts.setAudioAttributes(new AudioAttributes.Builder().setUsage(AudioAttributes.USAGE_MEDIA).setContentType(AudioAttributes.CONTENT_TYPE_SPEECH).build());
             if (playing) speakCurrent();
         }), enginePref(this));
     }
@@ -166,14 +286,23 @@ public class TtsService extends Service {
         startAsForeground();
         String action = intent == null ? null : intent.getAction();
         if (ACTION_STOP.equals(action)) { finish("user"); return START_NOT_STICKY; }
+        if (!ACTION_PLAY.equals(action) && !active) { finish("empty"); return START_NOT_STICKY; }
+        if (ACTION_TOGGLE.equals(action)) { if (playing) pauseReading(); else resumeReading(); return START_NOT_STICKY; }
+        if (ACTION_PAUSE.equals(action)) { pauseReading(); return START_NOT_STICKY; }
+        if (ACTION_NEXT.equals(action)) { skip(1); return START_NOT_STICKY; }
+        if (ACTION_PREV.equals(action)) { skip(-1); return START_NOT_STICKY; }
         if (ACTION_PLAY.equals(action) && pendingJson != null) {
             String json = pendingJson; pendingJson = null;
+            boolean startPaused = json.contains("\"startPaused\":true");
             if (load(json)) {
-                playing = true; errors = 0;
-                wake.acquire(12 * 60 * 60 * 1000L);
-                if (ttsReady) speakCurrent();
+                active = true; seq++;
+                if (startPaused) { playing = false; if (wake.isHeld()) wake.release(); setNoisy(false); updateSession(); }
+                else {
+                    playing = false;
+                    resumeReading();
+                }
             } else finish("empty");
-        }
+        } else if (!active) { finish("empty"); }
         return START_NOT_STICKY;
     }
 
@@ -185,6 +314,10 @@ public class TtsService extends Service {
             pitch = (float) o.optDouble("pitch", 1);
             sleepAt = o.optLong("sleepAt", 0);
             stopChapter = o.optInt("stopChapter", -1);
+            bookTitle = o.optString("bookTitle", "");
+            chapterTitles.clear();
+            JSONArray ct = o.optJSONArray("chapters");
+            if (ct != null) for (int i = 0; i < ct.length(); i++) chapterTitles.add(ct.optString(i, ""));
             JSONArray arr = o.getJSONArray("items");
             items.clear();
             for (int i = 0; i < arr.length(); i++) {
@@ -213,69 +346,92 @@ public class TtsService extends Service {
         tts.setSpeechRate(rate);
         tts.setPitch(pitch);
         Bundle params = new Bundle();
-        tts.speak(it.text, TextToSpeech.QUEUE_FLUSH, params, String.valueOf(idx));
+        params.putFloat(TextToSpeech.Engine.KEY_PARAM_VOLUME, 1f);
+        tts.speak(it.text, TextToSpeech.QUEUE_FLUSH, params, idx + "#" + seq);
     }
 
     private final UtteranceProgressListener progress = new UtteranceProgressListener() {
         @Override public void onStart(String id) {
-            int i = parse(id); if (i < 0 || i >= items.size()) return;
+            int i = parse(id); if (i < 0 || i >= items.size() || seqOf(id) != seq) return;
             Item it = items.get(i);
             getSharedPreferences(PREFS, MODE_PRIVATE).edit().putString("pos_" + bookId, it.key).apply();
             Listener l = listener; if (l != null) l.onItemStart(it.key);
+            main.post(() -> updateSession());
         }
         @Override public void onDone(String id) {
-            int i = parse(id);
-            main.post(() -> { if (i == idx && playing) { errors = 0; idx++; speakCurrent(); } });
+            int i = parse(id), sq = seqOf(id);
+            main.post(() -> { if (i == idx && sq == seq && playing) { errors = 0; idx++; speakCurrent(); } });
         }
         @Override public void onError(String id) { onError(id, -1); }
         @Override public void onError(String id, int code) {
-            int i = parse(id);
+            int i = parse(id), sq = seqOf(id);
             main.post(() -> {
-                if (i != idx || !playing) return;
+                if (i != idx || sq != seq || !playing) return;
                 if (++errors > 5) { finish("error"); return; }
                 idx++; speakCurrent();
             });
         }
         @Override public void onStop(String id, boolean interrupted) { }
         @Override public void onRangeStart(String id, int start, int end, int frame) {
-            int i = parse(id); if (i < 0 || i >= items.size()) return;
+            int i = parse(id); if (i < 0 || i >= items.size() || seqOf(id) != seq) return;
             Listener l = listener; if (l != null) l.onRange(items.get(i).key, start, end);
         }
     };
 
-    private static int parse(String id) { try { return Integer.parseInt(id); } catch (Exception e) { return -1; } }
+    private static int parse(String id) { try { return Integer.parseInt(id.split("#")[0]); } catch (Exception e) { return -1; } }
+    private static int seqOf(String id) { try { return Integer.parseInt(id.split("#")[1]); } catch (Exception e) { return -1; } }
 
     boolean isPlaying() { return playing; }
 
     private void finish(String reason) {
-        boolean was = playing;
-        playing = false;
+        boolean was = playing || active;
+        playing = false; active = false; seq++;
         if (tts != null) tts.stop();
         if (wake != null && wake.isHeld()) wake.release();
+        setNoisy(false);
+        abandonFocus();
+        if (session != null) {
+            session.setPlaybackState(new PlaybackState.Builder().setState(PlaybackState.STATE_STOPPED, 0, 0f).build());
+            session.setActive(false);
+        }
         if (Build.VERSION.SDK_INT >= 24) stopForeground(STOP_FOREGROUND_REMOVE); else stopForeground(true);
         stopSelf();
         Listener l = listener;
         if (l != null && (was || !"user".equals(reason))) l.onStopped(reason);
     }
 
-    private void startAsForeground() {
+    private Notification buildNotification() {
         NotificationManager nm = (NotificationManager) getSystemService(NOTIFICATION_SERVICE);
         if (Build.VERSION.SDK_INT >= 26 && nm.getNotificationChannel(CHANNEL) == null) {
             NotificationChannel ch = new NotificationChannel(CHANNEL, "Lectura en voz", NotificationManager.IMPORTANCE_LOW);
             ch.setShowBadge(false);
             nm.createNotificationChannel(ch);
         }
-        int piFlags = PendingIntent.FLAG_UPDATE_CURRENT | (Build.VERSION.SDK_INT >= 23 ? PendingIntent.FLAG_IMMUTABLE : 0);
-        PendingIntent open = PendingIntent.getActivity(this, 0, new Intent(this, MainActivity.class), piFlags);
-        PendingIntent stop = PendingIntent.getService(this, 1, new Intent(this, TtsService.class).setAction(ACTION_STOP), piFlags);
+        PendingIntent open = PendingIntent.getActivity(this, 0, new Intent(this, MainActivity.class), piFlags());
         Notification.Builder b = Build.VERSION.SDK_INT >= 26 ? new Notification.Builder(this, CHANNEL) : new Notification.Builder(this);
-        b.setSmallIcon(android.R.drawable.ic_media_play)
-                .setContentTitle("Lector en voz")
-                .setContentText("Leyendo… toca para abrir")
+        b.setSmallIcon(playing ? android.R.drawable.ic_media_play : android.R.drawable.ic_media_pause)
+                .setContentTitle(chapterTitle().isEmpty() ? "Lector en voz" : chapterTitle())
+                .setContentText(bookTitle.isEmpty() ? (playing ? "Leyendo…" : "En pausa") : bookTitle)
                 .setContentIntent(open)
-                .setOngoing(true)
-                .addAction(new Notification.Action.Builder(android.R.drawable.ic_media_pause, "Detener", stop).build());
-        Notification n = b.build();
+                .setVisibility(Notification.VISIBILITY_PUBLIC)
+                .setShowWhen(false)
+                .setOngoing(playing)
+                .addAction(action(android.R.drawable.ic_media_previous, "Párrafo anterior", ACTION_PREV, 2))
+                .addAction(playing ? action(android.R.drawable.ic_media_pause, "Pausar", ACTION_TOGGLE, 3)
+                                   : action(android.R.drawable.ic_media_play, "Continuar", ACTION_TOGGLE, 3))
+                .addAction(action(android.R.drawable.ic_media_next, "Párrafo siguiente", ACTION_NEXT, 4))
+                .addAction(action(android.R.drawable.ic_menu_close_clear_cancel, "Detener", ACTION_STOP, 5))
+                .setStyle(new Notification.MediaStyle().setMediaSession(session.getSessionToken()).setShowActionsInCompactView(0, 1, 2));
+        return b.build();
+    }
+
+    private Notification.Action action(int icon, String title, String act, int req) {
+        PendingIntent pi = PendingIntent.getService(this, req, new Intent(this, TtsService.class).setAction(act), piFlags());
+        return new Notification.Action.Builder(icon, title, pi).build();
+    }
+
+    private void startAsForeground() {
+        Notification n = buildNotification();
         if (Build.VERSION.SDK_INT >= 29) startForeground(7, n, ServiceInfo.FOREGROUND_SERVICE_TYPE_MEDIA_PLAYBACK);
         else startForeground(7, n);
     }
@@ -284,6 +440,9 @@ public class TtsService extends Service {
         playing = false;
         if (tts != null) tts.shutdown();
         if (wake != null && wake.isHeld()) wake.release();
+        setNoisy(false);
+        abandonFocus();
+        if (session != null) session.release();
         if (instance == this) instance = null;
         super.onDestroy();
     }

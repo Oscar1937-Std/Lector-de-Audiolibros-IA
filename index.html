@@ -15,6 +15,7 @@
   <header><h1>📚 Mi biblioteca</h1><button id="btn-settings" class="icon" title="Ajustes">⚙</button></header>
   <main>
     <label class="add">＋ Añadir libro (PDF o EPUB)<input id="file-input" type="file" accept=".pdf,.epub,application/pdf,application/epub+zip" multiple hidden></label>
+    <div id="folders" class="chips"></div>
     <div id="library-list"></div>
   </main>
 </section>
@@ -70,10 +71,14 @@
     <h2>Diagnóstico</h2>
     <p id="diag-ia" class="hint"></p>
     <p id="diag" class="hint"></p>
-    <p class="hint">Versión 0.5 · Los libros se guardan sólo en este teléfono.</p>
+    <p class="hint">Versión 0.6 · Los libros se guardan sólo en este teléfono.</p>
   </main>
 </section>
 
+<div id="folder-sheet" class="sheet short" hidden><div class="sheet-head"><b id="folder-title">Carpeta</b><button id="folder-close" class="icon">✕</button></div>
+  <div id="folder-pick" class="chips pad"></div>
+  <div class="row pad"><input id="folder-new" placeholder="Nombre de carpeta nueva" class="grow"><button id="folder-create">Crear</button></div>
+</div>
 <div id="overlay" hidden><div class="box"><p id="overlay-msg"></p><div class="bar"><i id="overlay-bar"></i></div></div></div>
 <div id="toast" hidden></div>
 <script src="lib/jszip.min.js"></script>

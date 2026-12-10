@@ -71,3 +71,13 @@ mark.w{background:#f59e0b;color:#000;border-radius:3px;padding:0 .05em}
 .small input[type=range]{flex:1 1 auto;min-width:3em;width:auto}
 #rate-val{min-width:2.6em;text-align:center}
 #btn-sleep{flex:0 0 auto}
+
+.chips{display:flex;flex-wrap:wrap;gap:.4em;margin:0 0 .8em}
+.chips.pad,.row.pad{padding:.8em 1em}
+.chip{border-radius:999px;padding:.35em .85em;font-size:.9em}
+.chip.on{background:var(--acc);color:#fff;border-color:var(--acc)}
+.chip.add-folder{border-style:dashed}
+#folder-new{font:inherit;padding:.45em;border:1px solid var(--line);border-radius:8px;background:var(--bg);color:inherit;min-width:0}
+.cover{flex:0 0 auto;width:54px;height:76px;border-radius:5px;background:var(--acc) center/cover no-repeat;display:flex;align-items:center;justify-content:center;color:#fff;font-size:.7em;font-weight:700;box-shadow:0 1px 4px rgba(0,0,0,.25)}
+.cover.has span{display:none}
+.book-info{min-width:0;flex:1}

@@ -350,7 +350,7 @@ async function iaSpeak() {
 }
 
 // ---------------- Voz nativa (app Android: servicio en primer plano) ----------------
-function nativeSpeak() {
+function nativeSpeak(startPaused) {
   const start = normPos(P.bi, P.si);
   if (!start) { pause(); P.bi = P.units.length - 1; toast('Fin del libro'); return; }
   P.bi = start.bi; P.si = start.si; saveProgress(); renderPosition();
@@ -374,7 +374,7 @@ function nativeSpeak() {
   }
   P.nativeLastKey = items.length ? items[items.length - 1].k : '';
   P.nativeMore = !!pos;
-  AndroidTTS.play(JSON.stringify({ bookId: P.meta.id, items, rate: settings.rate, pitch: settings.pitch, sleepAt: P.sleepAt || 0, stopChapter: P.sleepChapter >= 0 ? P.sleepChapter : -1 }));
+  AndroidTTS.play(JSON.stringify({ bookId: P.meta.id, bookTitle: P.book.title, chapters: P.book.chapters.map(c => c.title), startPaused: !!startPaused, items, rate: settings.rate, pitch: settings.pitch, sleepAt: P.sleepAt || 0, stopChapter: P.sleepChapter >= 0 ? P.sleepChapter : -1 }));
 }
 window.__native = {
   onStart(key) {
@@ -392,6 +392,7 @@ window.__native = {
     if (si !== P.si) { P.si = si; saveProgress(); renderPosition(); }
     highlightWord(start - m.offs[k], end - start);
   },
+  onState(playing) { if (settings.engine === 'nativo') { P.playing = playing; updatePlayBtn(); if (!playing) saveLibrary(); } },
   onStop(reason) {
     P.playing = false; updatePlayBtn(); saveLibrary();
     const msg = { sleep: 'Temporizador: lectura pausada', chapter: 'Fin del capítulo: lectura pausada', end: 'Fin del libro', error: 'El motor de voz falló varias veces', engine: 'No se pudo iniciar el motor de voz del teléfono' }[reason];
@@ -422,7 +423,8 @@ function pause() {
   P.playing = false; P.uid++;
   if ('speechSynthesis' in window) speechSynthesis.cancel();
   IA.stopAll(); $('#btn-play').classList.remove('loading');
-  if (NATIVE) AndroidTTS.stop();
+  // con la voz del teléfono se pausa sin cerrar el reproductor, para poder continuar desde los audífonos
+  if (NATIVE) { if (settings.engine === 'nativo' && P.book) AndroidTTS.pause(); else AndroidTTS.stop(); }
   keepAlive.stop(); saveProgress(); saveLibrary(); updatePlayBtn();
 }
 function jump(bi, si = 0) {
@@ -432,6 +434,7 @@ function jump(bi, si = 0) {
   skipForward(); if (P.bi >= P.units.length) P.bi = P.units.length - 1;
   saveProgress(); renderPosition(true);
   if (was) setTimeout(() => { if (P.playing) speak(); }, 80);
+  else if (NATIVE && settings.engine === 'nativo' && AndroidTTS.isActive()) { clearTimeout(P.nativeT); P.nativeT = setTimeout(() => nativeSpeak(true), 400); }
 }
 const prevSpoken = from => { let i = from; while (i > 0 && P.units[i - 1].type === 'skip') i--; return Math.max(0, i - 1); };
 const nav = {
@@ -454,26 +457,88 @@ function setupMediaSession() {
 }
 
 // ---------------- Biblioteca ----------------
+let currentFolder = LS.get('folder', '');
+const folderList = () => [...new Set([...LS.get('folders', []), ...library.map(b => b.folder || '').filter(Boolean)])].sort((a, b) => a.localeCompare(b));
+function renderFolders() {
+  const fs = folderList();
+  if (currentFolder && !fs.includes(currentFolder)) currentFolder = '';
+  const chip = (v, t) => `<button class="chip${currentFolder === v ? ' on' : ''}" data-folder="${esc(v)}">${t}</button>`;
+  $('#folders').innerHTML = chip('', 'Todos') + fs.map(f => chip(f, '📁 ' + esc(f))).join('') + '<button class="chip add-folder" data-newfolder>＋ Carpeta</button>' +
+    (currentFolder ? '<button class="chip del-folder" data-delfolder title="Eliminar carpeta">🗑</button>' : '');
+}
 function renderLibrary() {
+  renderFolders();
   const list = $('#library-list');
   if (!library.length) { list.innerHTML = '<p class="empty">Tu biblioteca está vacía. Toca <b>＋ Añadir libro</b> para elegir un PDF o EPUB del teléfono.</p>'; return; }
-  const sorted = [...library].sort((a, b) => (b.lastRead || b.added) - (a.lastRead || a.added));
+  const shown = library.filter(b => !currentFolder || (b.folder || '') === currentFolder);
+  if (!shown.length) { list.innerHTML = `<p class="empty">La carpeta «${esc(currentFolder)}» está vacía. Añade libros aquí con <b>＋ Añadir libro</b> o muévelos con 📁.</p>`; return; }
+  const sorted = shown.sort((a, b) => (b.lastRead || b.added) - (a.lastRead || a.added));
   list.innerHTML = sorted.map(m => {
     const pr = progressOf(m.id); const pct = m.blocks ? Math.round(100 * pr.bi / Math.max(1, m.blocks - 1)) : 0;
     return `<div class="book" data-id="${m.id}">
-      <div class="book-main" data-act="open"><div class="book-type">${m.type.toUpperCase()}</div>
-        <div><div class="book-title">${esc(m.title)}</div><div class="book-sub">${pct}% · ${m.lastRead ? 'leído ' + new Date(m.lastRead).toLocaleDateString() : 'sin empezar'}</div>
+      <div class="book-main" data-act="open"><div class="cover" data-cover="${m.id}"><span>${m.type.toUpperCase()}</span></div>
+        <div class="book-info"><div class="book-title">${esc(m.title)}</div><div class="book-sub">${pct}% · ${m.lastRead ? 'leído ' + new Date(m.lastRead).toLocaleDateString() : 'sin empezar'}${m.folder && !currentFolder ? ' · 📁 ' + esc(m.folder) : ''}</div>
         <div class="bar"><i style="width:${pct}%"></i></div></div></div>
-      <div class="book-actions"><button data-act="reparse" title="Volver a procesar">⟳</button><button data-act="del" title="Eliminar">🗑</button></div></div>`;
+      <div class="book-actions"><button data-act="move" title="Mover a carpeta">📁</button><button data-act="reparse" title="Volver a procesar">⟳</button><button data-act="del" title="Eliminar">🗑</button></div></div>`;
   }).join('');
+  loadCovers(sorted);
 }
+async function loadCovers(books) {
+  for (const m of books) {
+    const el = document.querySelector(`[data-cover="${m.id}"]`); if (!el) continue;
+    let url = await DB.get('files', 'cover:' + m.id);
+    if (url === undefined && !m.noCover) url = await makeCover(m);
+    if (url) { el.style.backgroundImage = `url(${url})`; el.classList.add('has'); }
+  }
+}
+async function makeCover(m) {
+  try {
+    const f = await DB.get('files', m.id); if (!f) return null;
+    const buf = await f.blob.arrayBuffer();
+    const url = m.type === 'pdf' ? await Parsers.coverPdf(buf) : await Parsers.coverEpub(buf);
+    if (url) await DB.put('files', 'cover:' + m.id, url); else { m.noCover = true; saveLibrary(); }
+    return url;
+  } catch (e) { console.warn('portada', e); m.noCover = true; saveLibrary(); return null; }
+}
+$('#folders').addEventListener('click', e => {
+  const b = e.target.closest('button'); if (!b) return;
+  if (b.hasAttribute('data-newfolder')) { $('#folder-new').value = ''; P.moveId = null; openFolderSheet('Nueva carpeta'); return; }
+  if (b.hasAttribute('data-delfolder')) {
+    if (!confirm(`¿Eliminar la carpeta «${currentFolder}»? Los libros no se borran: pasan a «Todos».`)) return;
+    library.forEach(x => { if (x.folder === currentFolder) delete x.folder; });
+    LS.set('folders', LS.get('folders', []).filter(f => f !== currentFolder));
+    currentFolder = ''; LS.set('folder', ''); saveLibrary(); renderLibrary(); return;
+  }
+  currentFolder = b.dataset.folder; LS.set('folder', currentFolder); renderLibrary();
+});
+function openFolderSheet(title) {
+  $('#folder-title').textContent = title;
+  const m = P.moveId && library.find(b => b.id === P.moveId);
+  $('#folder-pick').innerHTML = P.moveId ? ['', ...folderList()].map(f => `<button class="chip${(m.folder || '') === f ? ' on' : ''}" data-pick="${esc(f)}">${f ? '📁 ' + esc(f) : 'Sin carpeta'}</button>`).join('') : '';
+  $('#folder-sheet').hidden = false;
+}
+$('#folder-close').onclick = () => $('#folder-sheet').hidden = true;
+$('#folder-pick').addEventListener('click', e => {
+  const b = e.target.closest('[data-pick]'); if (!b) return;
+  const m = library.find(x => x.id === P.moveId); if (!m) return;
+  if (b.dataset.pick) m.folder = b.dataset.pick; else delete m.folder;
+  saveLibrary(); $('#folder-sheet').hidden = true; renderLibrary();
+});
+$('#folder-create').onclick = () => {
+  const name = $('#folder-new').value.trim(); if (!name) return toast('Escribe el nombre de la carpeta');
+  LS.set('folders', [...new Set([...LS.get('folders', []), name])]);
+  if (P.moveId) { const m = library.find(x => x.id === P.moveId); if (m) m.folder = name; saveLibrary(); }
+  else { currentFolder = name; LS.set('folder', name); }
+  $('#folder-sheet').hidden = true; renderLibrary();
+};
 $('#library-list').addEventListener('click', async e => {
   const el = e.target.closest('[data-act]'); if (!el) return;
   const id = el.closest('.book').dataset.id; const m = library.find(b => b.id === id);
   if (el.dataset.act === 'open') openBook(id);
+  else if (el.dataset.act === 'move') { P.moveId = id; $('#folder-new').value = ''; openFolderSheet('Mover «' + m.title + '» a…'); }
   else if (el.dataset.act === 'del') {
     if (!confirm('¿Eliminar "' + m.title + '" de la biblioteca?')) return;
-    await DB.del('files', id); await DB.del('books', id); localStorage.removeItem('lv.prog.' + id);
+    await DB.del('files', id); await DB.del('books', id); await DB.del('files', 'cover:' + id); localStorage.removeItem('lv.prog.' + id);
     library = library.filter(b => b.id !== id); saveLibrary(); renderLibrary();
   } else if (el.dataset.act === 'reparse') {
     const f = await DB.get('files', id); if (!f) return toast('No se encontró el archivo original');
@@ -496,7 +561,9 @@ async function importFile(blob, name, existingId) {
     await DB.put('books', id, book);
     const meta = { id, title: book.title, type, lang: book.lang, blocks: book.blocks.length, added: Date.now(), fileName: name };
     const old = library.find(b => b.id === id);
-    if (old) Object.assign(old, meta, { added: old.added, lastRead: old.lastRead }); else library.push(meta);
+    if (old) { Object.assign(old, meta, { added: old.added, lastRead: old.lastRead }); delete old.noCover; }
+    else { if (currentFolder) meta.folder = currentFolder; library.push(meta); }
+    await DB.del('files', 'cover:' + id); // se vuelve a generar la portada
     saveLibrary(); renderLibrary();
     const counts = book.blocks.reduce((a, b) => (a[b.k] = (a[b.k] || 0) + 1, a), {});
     toast(`Listo: ${book.chapters.length} capítulos, ${counts.code || 0} bloques de código detectados`, 4000);
