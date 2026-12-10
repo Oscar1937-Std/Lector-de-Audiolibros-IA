@@ -385,6 +385,7 @@ window.__native = {
     if (P.nativeMore && key === P.nativeLastKey) nativeSpeak(); // se acabó la cola enviada: mandar más
   },
   onRange(key, start, end) {
+    if (!P.rangeSeen) { P.rangeSeen = true; P.renderedCh = -1; }
     const m = P.nativeMap && P.nativeMap.get(key); if (!P.book || !m || m.bi !== P.bi) return;
     let k = 0; while (k + 1 < m.offs.length && m.offs[k + 1] <= start) k++;
     const si = m.first + k;
@@ -553,7 +554,9 @@ function renderPosition(forceScroll) {
     const u = P.units[P.bi];
     if (u.type === 'say' && P.book.blocks[P.bi].k !== 'code') {
       const ss = sentencesOf(P.bi);
-      const inner = ss.map((s, j) => `<span class="s${j === P.si ? ' on' : ''}" data-s="${j}">${esc(s)}</span>`).join(' ');
+      // con la voz del teléfono (app) sólo se marca la frase si el motor informa por dónde va; si no, sólo el párrafo
+      const syncS = settings.engine !== 'nativo' || P.rangeSeen;
+      const inner = ss.map((s, j) => `<span class="s${syncS && j === P.si ? ' on' : ''}" data-s="${j}">${esc(s)}</span>`).join(' ');
       el.innerHTML = P.book.blocks[P.bi].k === 'h' ? `<h3>${inner}</h3>` : inner;
     }
     if (settings.follow || forceScroll) {
