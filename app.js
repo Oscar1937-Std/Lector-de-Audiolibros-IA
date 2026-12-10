@@ -457,20 +457,22 @@ function setupMediaSession() {
 }
 
 // ---------------- Biblioteca ----------------
+const OTROS = '__otros__'; // sección con los libros sin carpeta
 let currentFolder = LS.get('folder', '');
 const folderList = () => [...new Set([...LS.get('folders', []), ...library.map(b => b.folder || '').filter(Boolean)])].sort((a, b) => a.localeCompare(b));
 function renderFolders() {
   const fs = folderList();
-  if (currentFolder && !fs.includes(currentFolder)) currentFolder = '';
+  if (currentFolder && currentFolder !== OTROS && !fs.includes(currentFolder)) currentFolder = '';
   const chip = (v, t) => `<button class="chip${currentFolder === v ? ' on' : ''}" data-folder="${esc(v)}">${t}</button>`;
-  $('#folders').innerHTML = chip('', 'Todos') + fs.map(f => chip(f, '📁 ' + esc(f))).join('') + '<button class="chip add-folder" data-newfolder>＋ Carpeta</button>' +
-    (currentFolder ? '<button class="chip del-folder" data-delfolder title="Eliminar carpeta">🗑</button>' : '');
+  $('#folders').innerHTML = chip('', 'Todos') + fs.map(f => chip(f, '📁 ' + esc(f))).join('') + chip(OTROS, 'Otros') + '<button class="chip add-folder" data-newfolder>＋ Carpeta</button>' +
+    (currentFolder && currentFolder !== OTROS ? '<button class="chip del-folder" data-delfolder title="Eliminar carpeta">🗑</button>' : '');
 }
 function renderLibrary() {
   renderFolders();
   const list = $('#library-list');
   if (!library.length) { list.innerHTML = '<p class="empty">Tu biblioteca está vacía. Toca <b>＋ Añadir libro</b> para elegir un PDF o EPUB del teléfono.</p>'; return; }
-  const shown = library.filter(b => !currentFolder || (b.folder || '') === currentFolder);
+  const shown = library.filter(b => !currentFolder || (b.folder || '') === (currentFolder === OTROS ? '' : currentFolder));
+  if (!shown.length && currentFolder === OTROS) { list.innerHTML = '<p class="empty">Todos tus libros están en alguna carpeta.</p>'; return; }
   if (!shown.length) { list.innerHTML = `<p class="empty">La carpeta «${esc(currentFolder)}» está vacía. Añade libros aquí con <b>＋ Añadir libro</b> o muévelos con 📁.</p>`; return; }
   const sorted = shown.sort((a, b) => (b.lastRead || b.added) - (a.lastRead || a.added));
   list.innerHTML = sorted.map(m => {
@@ -562,7 +564,7 @@ async function importFile(blob, name, existingId) {
     const meta = { id, title: book.title, type, lang: book.lang, blocks: book.blocks.length, added: Date.now(), fileName: name };
     const old = library.find(b => b.id === id);
     if (old) { Object.assign(old, meta, { added: old.added, lastRead: old.lastRead }); delete old.noCover; }
-    else { if (currentFolder) meta.folder = currentFolder; library.push(meta); }
+    else { if (currentFolder && currentFolder !== OTROS) meta.folder = currentFolder; library.push(meta); }
     await DB.del('files', 'cover:' + id); // se vuelve a generar la portada
     saveLibrary(); renderLibrary();
     const counts = book.blocks.reduce((a, b) => (a[b.k] = (a[b.k] || 0) + 1, a), {});
