@@ -1,4 +1,4 @@
-# Lector en voz (v0.2) — app web instalable para Huawei Pura 80
+# Lector en voz (v0.3) — app web instalable para Huawei Pura 80
 
 ## Qué hace
 - Biblioteca local de PDF y EPUB (se guardan sólo en el teléfono, dentro del navegador).
@@ -17,3 +17,21 @@ La app necesita estar en una dirección https. Una vez publicada: ábrela en el 
 
 ## Archivos
 index.html, app.js, parsers.js, style.css, sw.js, manifest.json, iconos y lib/ (pdf.js y JSZip, licencias incluidas).
+
+## Voz IA (nuevo en v0.3)
+En ⚙ Ajustes → Motor de voz → «Voz IA (Piper)». La voz la genera el propio teléfono, así que:
+- la velocidad (0,5× a 3×) funciona siempre y se aplica al instante;
+- se reproduce como audio normal, con controles en la pantalla de bloqueo, y sigue al apagar la pantalla o cambiar de app;
+- la primera vez descarga la voz (≈60 MB cada una, desde Hugging Face). Después funciona sin internet.
+
+Para que Huawei no la corte en segundo plano: Ajustes del teléfono → Batería → Inicio de aplicaciones → tu navegador (Brave) → «Gestionar manualmente» y activa las tres opciones. Instalar la app en la pantalla de inicio también ayuda.
+
+## Poner una voz mejor en el sistema del teléfono (opcional)
+EMUI no trae Google, pero puedes instalar un motor de voz libre:
+1. Instala F-Droid desde https://f-droid.org (permite instalar apps de fuentes desconocidas cuando lo pida).
+2. En F-Droid busca **SherpaTTS** (voces Piper) e instálala. Ábrela y descarga una voz en inglés y otra en español.
+3. Ajustes del teléfono → busca «texto a voz» → Motor preferido → SherpaTTS.
+Esto mejora las voces del sistema en todas tus apps. Dentro del lector, la Voz IA sigue siendo la opción recomendada.
+
+## Licencias de terceros
+pdf.js (Apache 2.0), JSZip (MIT), ONNX Runtime Web (MIT), piper-wasm (MIT) con datos de espeak-ng (GPL-3.0), voces Piper (cada una con su licencia en Hugging Face).

@@ -35,7 +35,7 @@ const DEFAULT_RULES = [
   { id: 'notes', on: false, name: 'Recuadros de nota/consejo (EPUB)', type: 'marker', value: 'data-type=note', action: 'notice', text: 'Ver nota en libro' },
 ];
 const settings = Object.assign({
-  rate: 1, pitch: 1, voices: {}, noticeVoice: '', noticeLang: 'es', keepAlive: true, wakeLock: false, follow: true,
+  engine: 'ia', iaVoices: { en: 'en_US-lessac-medium', es: 'es_MX-claude-high' }, rate: 1, pitch: 1, voices: {}, noticeVoice: '', noticeLang: 'es', keepAlive: true, wakeLock: false, follow: true,
   rules: DEFAULT_RULES,
 }, LS.get('settings', {}));
 const saveSettings = () => LS.set('settings', settings);
@@ -170,6 +170,7 @@ function advanceBlock() {
 
 function speak() {
   if (!P.playing) return;
+  if (settings.engine === 'ia') return iaSpeak();
   if (P.sleepAt && Date.now() >= P.sleepAt) { P.sleepAt = 0; pause(); toast('Temporizador: lectura pausada'); return; }
   skipForward();
   if (P.sleepChapter >= 0 && chapterOf(P.bi) !== P.sleepChapter) { setSleep(0); pause(); toast('Fin del capítulo: lectura pausada'); return; }
@@ -200,20 +201,128 @@ function speak() {
   P.utter = ut; // evita que el navegador lo descarte antes de terminar
   speechSynthesis.speak(ut);
 }
+
+// ---------------- Voz IA (Piper, generada en el teléfono) ----------------
+const IA_VOICES = {
+  en: [['en_US-lessac-medium', 'Lessac · EE. UU. · hombre (≈60 MB)'], ['en_US-hfc_female-medium', 'HFC · EE. UU. · mujer (≈60 MB)'],
+       ['en_US-amy-medium', 'Amy · EE. UU. · mujer (≈60 MB)'], ['en_US-ryan-high', 'Ryan · EE. UU. · hombre, alta calidad (≈115 MB)'],
+       ['en_GB-cori-high', 'Cori · Reino Unido · mujer, alta calidad (≈115 MB)'], ['en_US-lessac-low', 'Lessac ligera (≈60 MB, más rápida)']],
+  es: [['es_MX-claude-high', 'Claude · México (≈60 MB)'], ['es_MX-ald-medium', 'Ald · México · hombre (≈60 MB)'],
+       ['es_ES-davefx-medium', 'Davefx · España · hombre (≈60 MB)'], ['es_ES-sharvard-medium', 'Sharvard · España (≈75 MB)']],
+};
+const IA = { worker: null, reqId: 0, pending: new Map(), cache: new Map(), waiters: new Map(), busy: false, audio: new Audio(), text: '' };
+IA.audio.preservesPitch = true; IA.audio.mozPreservesPitch = true; IA.audio.webkitPreservesPitch = true;
+const iaVoiceFor = lang => { const k = langKey(lang); return settings.iaVoices[k] || (IA_VOICES[k] ? IA_VOICES[k][0][0] : settings.iaVoices.en); };
+function iaWorker() {
+  if (IA.worker) return IA.worker;
+  IA.worker = new Worker('tts-worker.js');
+  if (window.__voiceBase) IA.worker.postMessage({ type: 'base', base: window.__voiceBase });
+  IA.worker.onmessage = e => {
+    const m = e.data;
+    if (m.type === 'progress') {
+      const mb = x => (x / 1048576).toFixed(0);
+      const done = m.total && m.loaded >= m.total;
+      $('#overlay').hidden = done; $('#overlay-msg').textContent = `Descargando la voz ${m.voice} (sólo la primera vez): ${mb(m.loaded)}${m.total ? ' de ' + mb(m.total) : ''} MB`;
+      $('#overlay-bar').style.width = m.total ? Math.round(100 * m.loaded / m.total) + '%' : '30%';
+    } else if (m.type === 'done') {
+      const p = IA.pending.get(m.id); IA.pending.delete(m.id); if (!p) return;
+      if (m.ms) IA.lastMs = m.ms;
+      m.error ? p.reject(new Error(m.error)) : p.resolve(m.wav);
+    }
+  };
+  IA.worker.onerror = e => { toast('Error en el motor de voz IA: ' + (e.message || 'desconocido'), 6000); };
+  return IA.worker;
+}
+function iaCall(msg) { return new Promise((resolve, reject) => { const id = ++IA.reqId; IA.pending.set(id, { resolve, reject }); iaWorker().postMessage(Object.assign({ id }, msg)); }); }
+function normPos(bi, si) {
+  while (bi < P.units.length && (P.units[bi].type === 'skip' || si >= sentencesOf(bi).length)) { bi++; si = 0; }
+  return bi < P.units.length ? { bi, si } : null;
+}
+function posAfter(bi, si) {
+  if (si + 1 < sentencesOf(bi).length) return normPos(bi, si + 1);
+  const u = P.units[bi]; let b = bi + 1;
+  if (u && u.type === 'notice') while (b < P.units.length && (P.units[b].type === 'skip' || (P.units[b].type === 'notice' && P.units[b].text === u.text))) b++;
+  return normPos(b, 0);
+}
+function iaItem(pos) {
+  const u = P.units[pos.bi], notice = u.type === 'notice';
+  const voice = notice ? iaVoiceFor(settings.noticeLang || 'es') : iaVoiceFor(P.book.lang);
+  return { key: pos.bi + ':' + pos.si + ':' + voice, text: sentencesOf(pos.bi)[pos.si], voice };
+}
+const IA_AHEAD = 8;
+async function iaPump() {
+  if (IA.busy || !P.book) return;
+  let pos = normPos(P.bi, P.si), item = null;
+  for (let n = 0; pos && n < IA_AHEAD; n++, pos = posAfter(pos.bi, pos.si)) {
+    const it = iaItem(pos); if (!IA.cache.has(it.key)) { item = it; break; }
+  }
+  if (!item) return;
+  IA.busy = true;
+  try {
+    const buf = await iaCall({ type: 'synth', text: item.text, voice: item.voice });
+    IA.cache.set(item.key, URL.createObjectURL(new Blob([buf], { type: 'audio/wav' })));
+    while (IA.cache.size > 40) { const [k, u] = IA.cache.entries().next().value; URL.revokeObjectURL(u); IA.cache.delete(k); }
+    const w = IA.waiters.get(item.key); if (w) { IA.waiters.delete(item.key); w.resolve(); }
+  } catch (e) {
+    for (const w of IA.waiters.values()) w.reject(e); IA.waiters.clear();
+    IA.busy = false; $('#overlay').hidden = true;
+    if (P.playing) { pause(); toast('Voz IA: ' + e.message + '. ¿Hay internet para la primera descarga?', 7000); }
+    return;
+  }
+  IA.busy = false;
+  iaPump();
+}
+async function iaSpeak() {
+  if (!P.playing) return;
+  if (P.sleepAt && Date.now() >= P.sleepAt) { setSleep(0); pause(); toast('Temporizador: lectura pausada'); return; }
+  const pos = normPos(P.bi, P.si);
+  if (!pos) { pause(); P.bi = P.units.length - 1; toast('Fin del libro'); return; }
+  P.bi = pos.bi; P.si = pos.si;
+  if (P.sleepChapter >= 0 && chapterOf(P.bi) !== P.sleepChapter) { setSleep(0); pause(); toast('Fin del capítulo: lectura pausada'); return; }
+  saveProgress(); renderPosition();
+  const it = iaItem(pos), id = ++P.uid;
+  iaPump();
+  if (!IA.cache.has(it.key)) {
+    $('#btn-play').classList.add('loading');
+    try { await new Promise((resolve, reject) => IA.waiters.set(it.key, { resolve, reject })); } catch (e) { return; }
+    $('#btn-play').classList.remove('loading');
+    if (id !== P.uid || !P.playing) return;
+  }
+  const a = IA.audio; IA.text = it.text;
+  a.src = IA.cache.get(it.key);
+  a.defaultPlaybackRate = a.playbackRate = settings.rate;
+  a.onended = () => {
+    if (id !== P.uid || !P.playing) return;
+    const n = posAfter(P.bi, P.si);
+    if (!n) { pause(); toast('Fin del libro'); return; }
+    P.bi = n.bi; P.si = n.si; iaSpeak();
+  };
+  a.ontimeupdate = () => {
+    if (id !== P.uid || !a.duration) return;
+    // la voz IA no informa palabras: se estima por la proporción del audio ya reproducida
+    const t = IA.text, ci = Math.floor(t.length * Math.min(0.999, a.currentTime / Math.max(0.1, a.duration - 0.12)));
+    const start = t.lastIndexOf(' ', ci) + 1; highlightWord(start);
+  };
+  try { await a.play(); a.playbackRate = settings.rate; }
+  catch (e) { if (id === P.uid) { pause(); toast('No se pudo reproducir el audio: ' + e.message, 5000); } }
+}
+
 function play() {
-  if (!('speechSynthesis' in window)) { toast('Este navegador no tiene síntesis de voz'); return; }
+  if (settings.engine !== 'ia' && !('speechSynthesis' in window)) { toast('Este navegador no tiene voces del sistema: usa la Voz IA en Ajustes'); return; }
   P.playing = true; P.errors = 0; P.uid++;
-  speechSynthesis.cancel(); keepAlive.start(); updatePlayBtn();
+  if ('speechSynthesis' in window) speechSynthesis.cancel();
+  keepAlive.start(); updatePlayBtn();
   setTimeout(speak, 60);
 }
 function pause() {
   P.playing = false; P.uid++;
   if ('speechSynthesis' in window) speechSynthesis.cancel();
+  IA.audio.pause(); $('#btn-play').classList.remove('loading');
   keepAlive.stop(); saveProgress(); saveLibrary(); updatePlayBtn();
 }
 function jump(bi, si = 0) {
   const was = P.playing; P.uid++;
-  if (was) speechSynthesis.cancel();
+  if (was) { if ('speechSynthesis' in window) speechSynthesis.cancel(); IA.audio.pause(); }
   P.bi = Math.max(0, Math.min(bi, P.units.length - 1)); P.si = si;
   skipForward(); if (P.bi >= P.units.length) P.bi = P.units.length - 1;
   saveProgress(); renderPosition(true);
@@ -407,7 +516,8 @@ $('#sleep').addEventListener('click', e => {
 function setRate(r) {
   settings.rate = Math.round(Math.max(0.5, Math.min(3, r)) * 10) / 10; saveSettings();
   $('#rate').value = settings.rate; $('#rate-val').textContent = settings.rate.toFixed(1) + '×';
-  if (P.playing) jump(P.bi, P.si);
+  if (settings.engine === 'ia') IA.audio.playbackRate = settings.rate;
+  else if (P.playing) jump(P.bi, P.si);
 }
 $('#rate-down').onclick = () => setRate(settings.rate - 0.1);
 $('#rate-up').onclick = () => setRate(settings.rate + 0.1);
@@ -432,6 +542,12 @@ function voiceOptions(lang, selected) {
 function renderSettings() {
   const langs = [...new Set(['en', 'es', ...library.map(b => langKey(b.lang))])];
   const names = { en: 'inglés', es: 'español', fr: 'francés', pt: 'portugués', de: 'alemán', it: 'italiano' };
+  const iaSel = (k, label) => `<label>${label}<div class="row"><select data-ia="${k}">${IA_VOICES[k].map(([id, n]) => `<option value="${id}" ${settings.iaVoices[k] === id ? 'selected' : ''}>${n}</option>`).join('')}</select><button data-iatest="${k}">Probar</button></div><span class="hint" data-iastat="${k}"></span></label>`;
+  $('#engine').innerHTML = `<label>Motor de voz<select id="set-engine"><option value="ia" ${settings.engine === 'ia' ? 'selected' : ''}>Voz IA (Piper): velocidad real y sigue con la pantalla apagada</option><option value="sistema" ${settings.engine !== 'ia' ? 'selected' : ''}>Voces del teléfono (sistema)</option></select></label>
+    <div ${settings.engine === 'ia' ? '' : 'hidden'}>${iaSel('en', 'Voz IA para libros en inglés')}${iaSel('es', 'Voz IA en español (avisos y libros en español)')}
+    <p class="hint">La voz se descarga una sola vez (necesita internet) y queda guardada en el teléfono. Después funciona sin conexión.</p></div>`;
+  iaStatus();
+  $('#voices').hidden = settings.engine === 'ia';
   $('#voices').innerHTML = (voices.length ? '' : '<p class="warn">El navegador no informa voces todavía. Si sigue vacío, instala o activa un motor de texto a voz en Ajustes del teléfono → Accesibilidad → Texto a voz, o prueba otro navegador.</p>') +
     langs.map(l => `<label>Voz para libros en ${names[l] || l}<div class="row"><select data-lang="${l}">${voiceOptions(l, settings.voices[l])}</select><button data-test="${l}">Probar</button></div></label>`).join('') +
     `<label>Voz para los avisos (ej. "Ver fragmento de código")<div class="row"><select id="notice-voice">${voiceOptions(settings.noticeLang, settings.noticeVoice)}</select><button data-test="notice">Probar</button></div></label>`;
@@ -455,6 +571,32 @@ $('#voices').addEventListener('click', e => {
   const ut = new SpeechSynthesisUtterance(l === 'notice' ? samples.es : samples[l] || samples.en);
   if (v) { ut.voice = v; ut.lang = v.lang; } ut.rate = settings.rate; ut.pitch = settings.pitch;
   speechSynthesis.speak(ut);
+});
+async function iaStatus() {
+  if (!('caches' in window)) return;
+  const c = await caches.open('lector-voces-v1');
+  for (const k of ['en', 'es']) {
+    const el = document.querySelector(`[data-iastat="${k}"]`); if (!el) continue;
+    const id = settings.iaVoices[k], parts = id.split('-');
+    const url = `${window.__voiceBase || 'https://huggingface.co/rhasspy/piper-voices/resolve/v1.0.0/'}${parts[0].split('_')[0]}/${parts[0]}/${parts.slice(1, -1).join('-')}/${parts[parts.length - 1]}/${id}.onnx`;
+    el.textContent = (await c.match(url)) ? '✓ Descargada en el teléfono' : 'Se descargará al usarla por primera vez';
+  }
+}
+$('#engine').addEventListener('change', e => {
+  if (e.target.id === 'set-engine') { settings.engine = e.target.value; saveSettings(); renderSettings(); }
+  else if (e.target.dataset.ia) { settings.iaVoices[e.target.dataset.ia] = e.target.value; saveSettings(); iaStatus(); }
+});
+$('#engine').addEventListener('click', async e => {
+  const b = e.target.closest('[data-iatest]'); if (!b) return;
+  const k = b.dataset.iatest; b.disabled = true; b.textContent = 'Generando…';
+  try {
+    const t0 = Date.now();
+    const buf = await iaCall({ type: 'synth', voice: settings.iaVoices[k], text: k === 'es' ? 'Hola Oscar, así suena esta voz. Ver fragmento de código en libro.' : 'Hello! This is how this voice sounds when it reads your books.' });
+    const a = new Audio(URL.createObjectURL(new Blob([buf], { type: 'audio/wav' })));
+    a.preservesPitch = true; a.playbackRate = settings.rate; await a.play();
+    $('#diag').textContent = `Voz IA: frase generada en ${IA.lastMs || (Date.now() - t0)} ms. ` + $('#diag').textContent.replace(/^Voz IA:[^.]*\. /, '');
+  } catch (err) { toast('Voz IA: ' + err.message, 6000); }
+  $('#overlay').hidden = true; b.disabled = false; b.textContent = 'Probar'; iaStatus();
 });
 $('#set-rate').oninput = e => { settings.rate = +e.target.value; $('#set-rate-v').textContent = settings.rate.toFixed(1) + '×'; saveSettings(); };
 $('#set-pitch').oninput = e => { settings.pitch = +e.target.value; $('#set-pitch-v').textContent = settings.pitch.toFixed(1); saveSettings(); };

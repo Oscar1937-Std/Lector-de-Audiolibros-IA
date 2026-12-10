@@ -64,3 +64,10 @@ h2{font-size:1em;margin:1.5em 0 .3em;color:var(--acc)}
 .sleep-custom{padding:0 1em .8em}.sleep-custom input{width:6em;font:inherit;padding:.4em;border:1px solid var(--line);border-radius:8px;background:var(--bg);color:inherit}
 mark.w{background:#f59e0b;color:#000;border-radius:3px;padding:0 .05em}
 .s.on{background:var(--hl);border-radius:3px;box-shadow:0 0 0 2px var(--hl)}
+
+.play.loading{animation:pulse 1s infinite}@keyframes pulse{50%{opacity:.5}}
+#engine select{width:100%}
+.small{gap:.35em}
+.small input[type=range]{flex:1 1 auto;min-width:3em;width:auto}
+#rate-val{min-width:2.6em;text-align:center}
+#btn-sleep{flex:0 0 auto}
