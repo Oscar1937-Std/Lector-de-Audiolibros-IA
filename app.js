@@ -222,7 +222,7 @@ function sysEnqueue(id, n) {
 // ---------------- Voz IA (Piper, generada en el teléfono) ----------------
 const IA_VOICES = {
   en: [['en_US-lessac-medium', 'Lessac · EE. UU. · hombre (≈60 MB)'], ['en_US-hfc_female-medium', 'HFC · EE. UU. · mujer (≈60 MB)'],
-       ['en_US-amy-medium', 'Amy · EE. UU. · mujer (≈60 MB)'], ['en_US-ryan-high', 'Ryan · EE. UU. · hombre, alta calidad (≈115 MB)'],
+       ['en_US-amy-medium', 'Amy · EE. UU. · mujer (≈60 MB)'], ['en_US-ryan-high', 'Ryan · EE. UU. · hombre, alta calidad (≈115 MB)'], ['en_US-ryan-low', 'Ryan ligera · EE. UU. · hombre (≈60 MB, más rápida)'],
        ['en_GB-cori-high', 'Cori · Reino Unido · mujer, alta calidad (≈115 MB)'], ['en_US-lessac-low', 'Lessac ligera (≈60 MB, más rápida)']],
   es: [['es_MX-claude-high', 'Claude · México (≈60 MB)'], ['es_MX-ald-medium', 'Ald · México · hombre (≈60 MB)'],
        ['es_ES-davefx-medium', 'Davefx · España · hombre (≈60 MB)'], ['es_ES-sharvard-medium', 'Sharvard · España (≈75 MB)']],
