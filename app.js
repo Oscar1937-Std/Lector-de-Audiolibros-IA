@@ -464,14 +464,34 @@ function renderFolders() {
   const fs = folderList();
   if (currentFolder && currentFolder !== OTROS && !fs.includes(currentFolder)) currentFolder = '';
   const chip = (v, t) => `<button class="chip${currentFolder === v ? ' on' : ''}" data-folder="${esc(v)}">${t}</button>`;
-  $('#folders').innerHTML = chip('', 'Todos') + fs.map(f => chip(f, '📁 ' + esc(f))).join('') + chip(OTROS, 'Otros') + '<button class="chip add-folder" data-newfolder>＋ Carpeta</button>' +
+  $('#folders').innerHTML = chip('', '📂 Todas') + fs.map(f => chip(f, '📁 ' + esc(f))).join('') + chip(OTROS, 'Otros') + '<button class="chip add-folder" data-newfolder>＋ Carpeta</button>' +
     (currentFolder && currentFolder !== OTROS ? '<button class="chip del-folder" data-delfolder title="Eliminar carpeta">🗑</button>' : '');
 }
+let currentStatus = LS.get('status', '');
+const STATUS = [['', 'Todos'], ['reading', '📖 Leyendo'], ['next', '📌 Próximos a leer'], ['new', 'Sin empezar'], ['fav', '★ Favoritos']];
+function statusOf(m) {
+  const pr = progressOf(m.id);
+  return (pr.bi > 0 || m.lastRead) ? 'reading' : 'new';
+}
+function matchStatus(m) {
+  if (!currentStatus) return true;
+  if (currentStatus === 'fav') return !!m.fav;
+  if (currentStatus === 'next') return !!m.next;
+  return statusOf(m) === currentStatus;
+}
+function renderStatus() {
+  $('#status').innerHTML = STATUS.map(([v, t]) => `<button class="chip${currentStatus === v ? ' on' : ''}" data-status="${v}">${t}</button>`).join('');
+}
+$('#status').addEventListener('click', e => {
+  const b = e.target.closest('[data-status]'); if (!b) return;
+  currentStatus = b.dataset.status; LS.set('status', currentStatus); renderLibrary();
+});
 function renderLibrary() {
-  renderFolders();
+  renderFolders(); renderStatus();
   const list = $('#library-list');
   if (!library.length) { list.innerHTML = '<p class="empty">Tu biblioteca está vacía. Toca <b>＋ Añadir libro</b> para elegir un PDF o EPUB del teléfono.</p>'; return; }
-  const shown = library.filter(b => !currentFolder || (b.folder || '') === (currentFolder === OTROS ? '' : currentFolder));
+  const shown = library.filter(b => (!currentFolder || (b.folder || '') === (currentFolder === OTROS ? '' : currentFolder)) && matchStatus(b));
+  if (!shown.length && currentStatus) { list.innerHTML = `<p class="empty">No hay libros en «${STATUS.find(x => x[0] === currentStatus)[1]}»${currentFolder ? ' dentro de esta carpeta' : ''}.${currentStatus === 'fav' || currentStatus === 'next' ? ' Márcalos con ★ o 📌 en cada libro.' : ''}</p>`; return; }
   if (!shown.length && currentFolder === OTROS) { list.innerHTML = '<p class="empty">Todos tus libros están en alguna carpeta.</p>'; return; }
   if (!shown.length) { list.innerHTML = `<p class="empty">La carpeta «${esc(currentFolder)}» está vacía. Añade libros aquí con <b>＋ Añadir libro</b> o muévelos con 📁.</p>`; return; }
   const sorted = shown.sort((a, b) => (b.lastRead || b.added) - (a.lastRead || a.added));
@@ -480,7 +500,8 @@ function renderLibrary() {
     return `<div class="book" data-id="${m.id}">
       <div class="book-main" data-act="open"><div class="cover" data-cover="${m.id}"><span>${m.type.toUpperCase()}</span></div>
         <div class="book-info"><div class="book-title">${esc(m.title)}</div><div class="book-sub">${pct}% · ${m.lastRead ? 'leído ' + new Date(m.lastRead).toLocaleDateString() : 'sin empezar'}${m.folder && !currentFolder ? ' · 📁 ' + esc(m.folder) : ''}</div>
-        <div class="bar"><i style="width:${pct}%"></i></div></div></div>
+        <div class="bar"><i style="width:${pct}%"></i></div>
+        <div class="tags"><button class="tag${m.fav ? ' on' : ''}" data-act="fav">${m.fav ? '★' : '☆'} Favorito</button><button class="tag${m.next ? ' on' : ''}" data-act="next">📌 Próximo</button></div></div></div>
       <div class="book-actions"><button data-act="move" title="Mover a carpeta">📁</button><button data-act="reparse" title="Volver a procesar">⟳</button><button data-act="del" title="Eliminar">🗑</button></div></div>`;
   }).join('');
   loadCovers(sorted);
@@ -536,6 +557,7 @@ $('#folder-create').onclick = () => {
 $('#library-list').addEventListener('click', async e => {
   const el = e.target.closest('[data-act]'); if (!el) return;
   const id = el.closest('.book').dataset.id; const m = library.find(b => b.id === id);
+  if (el.dataset.act === 'fav' || el.dataset.act === 'next') { e.stopPropagation(); m[el.dataset.act] = !m[el.dataset.act]; saveLibrary(); renderLibrary(); return; }
   if (el.dataset.act === 'open') openBook(id);
   else if (el.dataset.act === 'move') { P.moveId = id; $('#folder-new').value = ''; openFolderSheet('Mover «' + m.title + '» a…'); }
   else if (el.dataset.act === 'del') {
