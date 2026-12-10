@@ -27,12 +27,12 @@ const LS = {
 };
 
 const DEFAULT_RULES = [
-  { id: 'code', on: true, name: 'Bloques de código', type: 'kind', value: 'code', action: 'notice', text: 'Ver fragmento de código en libro' },
-  { id: 'table', on: true, name: 'Tablas', type: 'kind', value: 'table', action: 'notice', text: 'Ver tabla en libro' },
+  { id: 'code', on: true, name: 'Bloques de código', type: 'kind', value: 'code', action: 'notice', text: 'See code snippet in book' },
+  { id: 'table', on: true, name: 'Tablas', type: 'kind', value: 'table', action: 'notice', text: 'See table in book' },
   { id: 'hdr', on: true, name: 'Encabezados y números de página (PDF)', type: 'kind', value: 'hdr', action: 'skip', text: '' },
   { id: 'index', on: true, name: 'Índice alfabético del final (EPUB)', type: 'marker', value: 'data-type=index', action: 'skip', text: '' },
   { id: 'url', on: true, name: 'Quitar direcciones web', type: 'regex', value: 'https?://\\S+', action: 'replace', text: '' },
-  { id: 'notes', on: false, name: 'Recuadros de nota/consejo (EPUB)', type: 'marker', value: 'data-type=note', action: 'notice', text: 'Ver nota en libro' },
+  { id: 'notes', on: false, name: 'Recuadros de nota/consejo (EPUB)', type: 'marker', value: 'data-type=note', action: 'notice', text: 'See note in book' },
 ];
 const NATIVE = !!window.AndroidTTS; // dentro de la app Android (APK)
 const settings = Object.assign({
@@ -40,6 +40,9 @@ const settings = Object.assign({
   rules: DEFAULT_RULES,
 }, LS.get('settings', {}));
 const saveSettings = () => LS.set('settings', settings);
+// los avisos se leen con la voz del libro (inglés): se traducen los textos por defecto anteriores
+{ const tr = { 'Ver fragmento de código en libro': 'See code snippet in book', 'Ver tabla en libro': 'See table in book', 'Ver nota en libro': 'See note in book' };
+  let ch = false; for (const r of settings.rules) if (tr[r.text]) { r.text = tr[r.text]; ch = true; } if (ch) saveSettings(); }
 let library = LS.get('library', []);
 const saveLibrary = () => LS.set('library', library);
 const progressOf = id => LS.get('prog.' + id, { bi: 0, si: 0 });
@@ -191,8 +194,8 @@ function sysEnqueue(id, n) {
   for (let k = 0; k < n && q.next; k++) {
     const pos = q.next, u = P.units[pos.bi], notice = u.type === 'notice';
     const ut = new SpeechSynthesisUtterance(sentencesOf(pos.bi)[pos.si]);
-    const v = notice ? pickVoice(settings.noticeLang, settings.noticeVoice) : pickVoice(P.book.lang, settings.voices[langKey(P.book.lang)]);
-    if (v) { ut.voice = v; ut.lang = v.lang; } else ut.lang = notice ? settings.noticeLang : P.book.lang;
+    const v = pickVoice(P.book.lang, settings.voices[langKey(P.book.lang)]);
+    if (v) { ut.voice = v; ut.lang = v.lang; } else ut.lang = P.book.lang;
     ut.rate = settings.rate; ut.pitch = settings.pitch;
     ut.onstart = () => {
       if (id !== P.uid) return;
@@ -272,7 +275,7 @@ function posAfter(bi, si) {
 }
 function iaItem(pos) {
   const u = P.units[pos.bi], notice = u.type === 'notice';
-  const voice = notice ? iaVoiceFor(settings.noticeLang || 'es') : iaVoiceFor(P.book.lang);
+  const voice = iaVoiceFor(P.book.lang);
   return { key: pos.bi + ':' + pos.si + ':' + voice, text: sentencesOf(pos.bi)[pos.si], voice };
 }
 const IA_AHEAD = 14;
@@ -351,24 +354,43 @@ function nativeSpeak() {
   const start = normPos(P.bi, P.si);
   if (!start) { pause(); P.bi = P.units.length - 1; toast('Fin del libro'); return; }
   P.bi = start.bi; P.si = start.si; saveProgress(); renderPosition();
-  const items = [], bookLang = P.book.lang || 'en';
-  for (let pos = start, n = 0; pos && n < 4000; n++, pos = posAfter(pos.bi, pos.si)) {
-    const notice = P.units[pos.bi].type === 'notice';
-    const lang = notice ? (settings.noticeLang || 'es') : bookLang;
-    items.push({ k: pos.bi + ':' + pos.si, t: sentencesOf(pos.bi)[pos.si], l: lang, v: settings.nativeVoices[langKey(lang)] || '', c: chapterOf(pos.bi) });
+  // Se envía cada párrafo entero como una sola locución: el motor de voz mantiene la entonación
+  // y el volumen dentro del párrafo (frase por frase sonaba como si arrancara de nuevo cada vez).
+  const items = [], lang = P.book.lang || 'en', voice = settings.nativeVoices[langKey(lang)] || '';
+  P.nativeMap = new Map();
+  let pos = start, chars = 0;
+  while (pos && items.length < 1500 && chars < 600000) {
+    const ss = sentencesOf(pos.bi), bi = pos.bi;
+    let si = pos.si;
+    while (si < ss.length) {
+      const first = si, offs = []; let text = '';
+      while (si < ss.length && (text.length + ss[si].length < 3000 || si === first)) { offs.push(text.length); text += (text ? ' ' : '') + ss[si]; if (offs.length > 1) offs[offs.length - 1] += 1; si++; }
+      const key = bi + ':' + first;
+      P.nativeMap.set(key, { bi, first, offs });
+      items.push({ k: key, t: text, l: lang, v: voice, c: chapterOf(bi) });
+      chars += text.length;
+    }
+    pos = posAfter(bi, ss.length - 1);
   }
   P.nativeLastKey = items.length ? items[items.length - 1].k : '';
-  P.nativeMore = items.length >= 4000;
+  P.nativeMore = !!pos;
   AndroidTTS.play(JSON.stringify({ bookId: P.meta.id, items, rate: settings.rate, pitch: settings.pitch, sleepAt: P.sleepAt || 0, stopChapter: P.sleepChapter >= 0 ? P.sleepChapter : -1 }));
 }
 window.__native = {
   onStart(key) {
     if (!P.book || !P.playing) return;
-    const [bi, si] = key.split(':').map(Number);
+    const m = P.nativeMap && P.nativeMap.get(key);
+    const [bi, si] = m ? [m.bi, m.first] : key.split(':').map(Number);
     P.bi = bi; P.si = si; saveProgress(); renderPosition();
     if (P.nativeMore && key === P.nativeLastKey) nativeSpeak(); // se acabó la cola enviada: mandar más
   },
-  onRange(key, start, end) { if (P.book && key === P.bi + ':' + P.si) highlightWord(start, end - start); },
+  onRange(key, start, end) {
+    const m = P.nativeMap && P.nativeMap.get(key); if (!P.book || !m || m.bi !== P.bi) return;
+    let k = 0; while (k + 1 < m.offs.length && m.offs[k + 1] <= start) k++;
+    const si = m.first + k;
+    if (si !== P.si) { P.si = si; saveProgress(); renderPosition(); }
+    highlightWord(start - m.offs[k], end - start);
+  },
   onStop(reason) {
     P.playing = false; updatePlayBtn(); saveLibrary();
     const msg = { sleep: 'Temporizador: lectura pausada', chapter: 'Fin del capítulo: lectura pausada', end: 'Fin del libro', error: 'El motor de voz falló varias veces', engine: 'No se pudo iniciar el motor de voz del teléfono' }[reason];
@@ -632,15 +654,15 @@ function renderSettings() {
   if (NATIVE) { try { const e = JSON.parse(AndroidTTS.engines()); engHtml = `<label>Motor de voz del teléfono<select id="nv-engine"><option value="">Predeterminado (${esc(e.default || '')})</option>${(e.engines || []).map(x => `<option value="${esc(x.name)}" ${e.selected === x.name ? 'selected' : ''}>${esc(x.label)}</option>`).join('')}</select></label>`; } catch (err) {} }
   const opt = (v, t) => `<option value="${v}" ${settings.engine === v ? 'selected' : ''}>${t}</option>`;
   $('#engine').innerHTML = `<label>Motor de voz<select id="set-engine">${NATIVE ? opt('nativo', 'Voz del teléfono (app): sigue con la pantalla apagada') : ''}${opt('ia', 'Voz IA (Piper): velocidad real' + (NATIVE ? '' : ' y sigue con la pantalla apagada'))}${opt('sistema', 'Voces del teléfono (navegador)')}</select></label>
-    <div ${settings.engine === 'nativo' ? '' : 'hidden'}>${engHtml}${nv.length ? '' : '<p class="warn">Cargando voces del teléfono… vuelve a abrir Ajustes en unos segundos.</p>'}${nSel('en', 'Voz para libros en inglés')}${nSel('es', 'Voz en español (avisos y libros en español)')}
+    <div ${settings.engine === 'nativo' ? '' : 'hidden'}>${engHtml}${nv.length ? '' : '<p class="warn">Cargando voces del teléfono… vuelve a abrir Ajustes en unos segundos.</p>'}${nSel('en', 'Voz para libros en inglés')}${nSel('es', 'Voz para libros en español')}
     <div class="row"><button id="nv-settings">Ajustes de voz del teléfono</button>${NATIVE && AndroidTTS.batteryOptimized() ? '<button id="nv-battery">Permitir uso en segundo plano</button>' : ''}</div></div>
-    <div ${settings.engine === 'ia' ? '' : 'hidden'}>${iaSel('en', 'Voz IA para libros en inglés')}${iaSel('es', 'Voz IA en español (avisos y libros en español)')}
+    <div ${settings.engine === 'ia' ? '' : 'hidden'}>${iaSel('en', 'Voz IA para libros en inglés')}${iaSel('es', 'Voz IA para libros en español')}
     <p class="hint">La voz se descarga una sola vez (necesita internet) y queda guardada en el teléfono. Después funciona sin conexión.</p></div>`;
   iaStatus();
   $('#voices').hidden = settings.engine !== 'sistema';
   $('#voices').innerHTML = (voices.length ? '' : '<p class="warn">El navegador no informa voces todavía. Si sigue vacío, instala o activa un motor de texto a voz en Ajustes del teléfono → Accesibilidad → Texto a voz, o prueba otro navegador.</p>') +
     langs.map(l => `<label>Voz para libros en ${names[l] || l}<div class="row"><select data-lang="${l}">${voiceOptions(l, settings.voices[l])}</select><button data-test="${l}">Probar</button></div></label>`).join('') +
-    `<label>Voz para los avisos (ej. "Ver fragmento de código")<div class="row"><select id="notice-voice">${voiceOptions(settings.noticeLang, settings.noticeVoice)}</select><button data-test="notice">Probar</button></div></label>`;
+''; // los avisos usan la voz del libro
   $('#set-rate').value = settings.rate; $('#set-pitch').value = settings.pitch;
   $('#set-rate-v').textContent = settings.rate.toFixed(1) + '×'; $('#set-pitch-v').textContent = settings.pitch.toFixed(1);
   $('#set-keep').checked = settings.keepAlive; $('#set-wake').checked = settings.wakeLock; $('#set-follow').checked = settings.follow;
@@ -658,7 +680,7 @@ $('#voices').addEventListener('click', e => {
   const b = e.target.closest('[data-test]'); if (!b) return;
   const l = b.dataset.test; speechSynthesis.cancel();
   const v = l === 'notice' ? pickVoice(settings.noticeLang, settings.noticeVoice) : pickVoice(l, settings.voices[l]);
-  const samples = { es: 'Hola Oscar, así suena esta voz. Ver fragmento de código en libro.', en: 'Hello! This is how this voice sounds when reading your books.' };
+  const samples = { es: 'Hola Oscar, así suena esta voz.', en: 'Hello! This is how this voice sounds when reading your books.' };
   const ut = new SpeechSynthesisUtterance(l === 'notice' ? samples.es : samples[l] || samples.en);
   if (v) { ut.voice = v; ut.lang = v.lang; } ut.rate = settings.rate; ut.pitch = settings.pitch;
   speechSynthesis.speak(ut);
@@ -683,12 +705,12 @@ $('#engine').addEventListener('click', async e => {
   if (e.target.id === 'nv-settings') { AndroidTTS.openTtsSettings(); return; }
   if (e.target.id === 'nv-battery') { AndroidTTS.askBattery(); return; }
   const nb = e.target.closest('[data-nvtest]');
-  if (nb) { const k = nb.dataset.nvtest; AndroidTTS.preview(k === 'es' ? 'Hola Oscar, así suena esta voz. Ver fragmento de código en libro.' : 'Hello! This is how this voice sounds when it reads your books.', k === 'es' ? 'es-MX' : 'en-US', settings.nativeVoices[k] || '', settings.rate, settings.pitch); return; }
+  if (nb) { const k = nb.dataset.nvtest; AndroidTTS.preview(k === 'es' ? 'Hola Oscar, así suena esta voz.' : 'Hello! This is how this voice sounds when it reads your books. See code snippet in book.', k === 'es' ? 'es-MX' : 'en-US', settings.nativeVoices[k] || '', settings.rate, settings.pitch); return; }
   const b = e.target.closest('[data-iatest]'); if (!b) return;
   const k = b.dataset.iatest; b.disabled = true; b.textContent = 'Generando…';
   try {
     const t0 = Date.now();
-    const buf = await iaCall({ type: 'synth', voice: settings.iaVoices[k], text: k === 'es' ? 'Hola Oscar, así suena esta voz. Ver fragmento de código en libro.' : 'Hello! This is how this voice sounds when it reads your books.' });
+    const buf = await iaCall({ type: 'synth', voice: settings.iaVoices[k], text: k === 'es' ? 'Hola Oscar, así suena esta voz.' : 'Hello! This is how this voice sounds when it reads your books. See code snippet in book.' });
     const a = new Audio(URL.createObjectURL(new Blob([buf], { type: 'audio/wav' })));
     a.preservesPitch = true; a.playbackRate = settings.rate; await a.play();
     $('#diag-ia').textContent = iaSpeedInfo() || `Frase generada en ${Date.now() - t0} ms.`;
