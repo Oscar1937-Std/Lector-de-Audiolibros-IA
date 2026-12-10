@@ -1,4 +1,4 @@
-# Lector en voz (v0.3) — app web instalable para Huawei Pura 80
+# Lector en voz (v0.4) — app web instalable para Huawei Pura 80
 
 ## Qué hace
 - Biblioteca local de PDF y EPUB (se guardan sólo en el teléfono, dentro del navegador).
@@ -35,3 +35,7 @@ Esto mejora las voces del sistema en todas tus apps. Dentro del lector, la Voz I
 
 ## Licencias de terceros
 pdf.js (Apache 2.0), JSZip (MIT), ONNX Runtime Web (MIT), piper-wasm (MIT) con datos de espeak-ng (GPL-3.0), voces Piper (cada una con su licencia en Hugging Face).
+
+## Novedades v0.4
+- Voz IA más rápida: usa varios núcleos del procesador (la app se recarga sola una vez para activarlo) y deja el siguiente audio precargado para que no haya silencios entre frases. En ⚙ Ajustes → Diagnóstico verás cuántas veces más rápido que el tiempo real genera tu teléfono.
+- Voz del sistema (p. ej. SherpaTTS): ahora se dejan unas 30 frases en la cola del motor de voz del teléfono, para que siga hablando aunque el navegador se congele con la pantalla apagada.

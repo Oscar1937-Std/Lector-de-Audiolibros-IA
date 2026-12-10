@@ -2,7 +2,8 @@
 /* Voz neuronal Piper dentro del navegador: texto -> fonemas (espeak-ng wasm) -> ONNX -> WAV.
    Los modelos de voz se descargan una vez desde Hugging Face y se guardan en la caché del navegador. */
 importScripts('lib/ort/ort.wasm.min.js', 'lib/piper/piper_phonemize.js');
-ort.env.wasm.numThreads = 1;
+const THREADS = self.crossOriginIsolated ? Math.max(1, Math.min(4, (navigator.hardwareConcurrency || 2) - 1)) : 1;
+ort.env.wasm.numThreads = THREADS;
 ort.env.wasm.wasmPaths = new URL('lib/ort/', self.location).href;
 
 let VOICE_BASE = 'https://huggingface.co/rhasspy/piper-voices/resolve/v1.0.0/';
@@ -58,19 +59,22 @@ function loadPhonemizer() {
   return phon;
 }
 
+let phonMod = null, phonOut = null;
 async function phonemize(text, espeakVoice) {
   const { wasm, data } = await loadPhonemizer();
-  let ids = null;
-  const mod = await createPiperPhonemize({
+  // un solo módulo reutilizado: crear uno por frase cuesta tiempo
+  if (!phonMod) phonMod = await createPiperPhonemize({
     wasmBinary: wasm,
     getPreloadedPackage: () => data,
-    print: line => { try { const j = JSON.parse(line); if (j.phoneme_ids) ids = j.phoneme_ids; } catch (e) {} },
+    print: line => { try { const j = JSON.parse(line); if (j.phoneme_ids) phonOut = j.phoneme_ids; } catch (e) {} },
     printErr: () => {},
     locateFile: u => u,
   });
-  mod.callMain(['-l', espeakVoice, '--input', JSON.stringify([{ text }]), '--espeak_data', '/espeak-ng-data']);
-  if (!ids) throw new Error('No se pudieron obtener los fonemas');
-  return ids;
+  phonOut = null;
+  try { phonMod.callMain(['-l', espeakVoice, '--input', JSON.stringify([{ text }]), '--espeak_data', '/espeak-ng-data']); }
+  catch (e) { phonMod = null; throw e; }
+  if (!phonOut) { phonMod = null; throw new Error('No se pudieron obtener los fonemas'); }
+  return phonOut;
 }
 
 function wav(pcm, sampleRate) {
@@ -96,9 +100,9 @@ async function synth(text, voiceId) {
   const out = await session.run(feeds);
   const pcm = (out.output || Object.values(out)[0]).data;
   // pequeño silencio al final para que las frases no se peguen
-  const sr = config.audio.sample_rate, pad = Math.round(sr * 0.12);
+  const sr = config.audio.sample_rate, pad = Math.round(sr * 0.04);
   const full = new Float32Array(pcm.length + pad); full.set(pcm);
-  return wav(full, sr);
+  return { buf: wav(full, sr), seconds: full.length / sr };
 }
 
 let queue = Promise.resolve();
@@ -108,7 +112,7 @@ onmessage = e => {
   queue = queue.then(async () => {
     try {
       if (m.type === 'load') { await loadVoice(m.voice); await loadPhonemizer(); postMessage({ type: 'done', id: m.id }); }
-      else if (m.type === 'synth') { const t0 = Date.now(); const buf = await synth(m.text, m.voice); postMessage({ type: 'done', id: m.id, wav: buf, ms: Date.now() - t0 }, [buf]); }
+      else if (m.type === 'synth') { const t0 = Date.now(); const r = await synth(m.text, m.voice); postMessage({ type: 'done', id: m.id, wav: r.buf, ms: Date.now() - t0, seconds: r.seconds, threads: THREADS }, [r.buf]); }
     } catch (err) { postMessage({ type: 'done', id: m.id, error: String(err && err.message || err) }); }
   });
 };

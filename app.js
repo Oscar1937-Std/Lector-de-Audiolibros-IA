@@ -171,35 +171,52 @@ function advanceBlock() {
 function speak() {
   if (!P.playing) return;
   if (settings.engine === 'ia') return iaSpeak();
-  if (P.sleepAt && Date.now() >= P.sleepAt) { P.sleepAt = 0; pause(); toast('Temporizador: lectura pausada'); return; }
-  skipForward();
+  if (P.sleepAt && Date.now() >= P.sleepAt) { setSleep(0); pause(); toast('Temporizador: lectura pausada'); return; }
+  const start = normPos(P.bi, P.si);
+  if (!start) { pause(); P.bi = P.units.length - 1; toast('Fin del libro'); return; }
+  P.bi = start.bi; P.si = start.si;
   if (P.sleepChapter >= 0 && chapterOf(P.bi) !== P.sleepChapter) { setSleep(0); pause(); toast('Fin del capítulo: lectura pausada'); return; }
-  if (P.bi >= P.units.length) { pause(); P.bi = P.units.length - 1; toast('Fin del libro'); return; }
-  const ss = sentencesOf(P.bi);
-  if (P.si >= ss.length) { advanceBlock(); return speak(); }
   saveProgress(); renderPosition();
-  const u = P.units[P.bi];
-  const ut = new SpeechSynthesisUtterance(ss[P.si]);
-  const notice = u.type === 'notice';
-  const v = notice ? pickVoice(settings.noticeLang, settings.noticeVoice) : pickVoice(P.book.lang, settings.voices[langKey(P.book.lang)]);
-  if (v) { ut.voice = v; ut.lang = v.lang; } else ut.lang = notice ? settings.noticeLang : P.book.lang;
-  ut.rate = settings.rate; ut.pitch = settings.pitch;
   const id = ++P.uid;
-  ut.onboundary = e => { if (id === P.uid && (e.name === 'word' || e.name === undefined)) highlightWord(e.charIndex, e.charLength); };
-  ut.onend = () => {
-    if (id !== P.uid || !P.playing) return;
-    P.errors = 0; P.si++;
-    if (P.si >= ss.length) advanceBlock();
-    speak();
-  };
-  ut.onerror = e => {
-    if (id !== P.uid || e.error === 'interrupted' || e.error === 'canceled') return;
-    console.warn('TTS', e.error);
-    if (++P.errors > 3) { pause(); toast('El motor de voz falló: ' + e.error, 5000); return; }
-    setTimeout(() => { if (id === P.uid && P.playing) speak(); }, 300);
-  };
-  P.utter = ut; // evita que el navegador lo descarte antes de terminar
-  speechSynthesis.speak(ut);
+  speechSynthesis.cancel();
+  // Se dejan muchas frases en la cola del motor de voz del teléfono: así sigue hablando
+  // aunque el navegador congele la página con la pantalla apagada o en segundo plano.
+  P.sysQ = { id, next: start, pending: 0, utters: [] };
+  setTimeout(() => sysEnqueue(id, 30), 30);
+}
+function sysEnqueue(id, n) {
+  const q = P.sysQ; if (!q || q.id !== id || P.uid !== id) return;
+  for (let k = 0; k < n && q.next; k++) {
+    const pos = q.next, u = P.units[pos.bi], notice = u.type === 'notice';
+    const ut = new SpeechSynthesisUtterance(sentencesOf(pos.bi)[pos.si]);
+    const v = notice ? pickVoice(settings.noticeLang, settings.noticeVoice) : pickVoice(P.book.lang, settings.voices[langKey(P.book.lang)]);
+    if (v) { ut.voice = v; ut.lang = v.lang; } else ut.lang = notice ? settings.noticeLang : P.book.lang;
+    ut.rate = settings.rate; ut.pitch = settings.pitch;
+    ut.onstart = () => {
+      if (id !== P.uid) return;
+      P.bi = pos.bi; P.si = pos.si; P.errors = 0;
+      if (P.sleepAt && Date.now() >= P.sleepAt) { setSleep(0); pause(); toast('Temporizador: lectura pausada'); return; }
+      if (P.sleepChapter >= 0 && chapterOf(P.bi) !== P.sleepChapter) { setSleep(0); pause(); toast('Fin del capítulo: lectura pausada'); return; }
+      saveProgress(); renderPosition();
+    };
+    ut.onboundary = e => { if (id === P.uid && P.bi === pos.bi && P.si === pos.si && (e.name === 'word' || e.name === undefined)) highlightWord(e.charIndex, e.charLength); };
+    ut.onend = () => {
+      if (id !== P.uid) return;
+      q.pending--;
+      if (q.pending < 12 && q.next) sysEnqueue(id, 20);
+      if (q.pending <= 0 && !q.next) { pause(); toast('Fin del libro'); }
+    };
+    ut.onerror = e => {
+      if (id !== P.uid || e.error === 'interrupted' || e.error === 'canceled') return;
+      console.warn('TTS', e.error);
+      if (++P.errors > 3) { pause(); toast('El motor de voz falló: ' + e.error, 5000); return; }
+      P.bi = pos.bi; P.si = pos.si; setTimeout(() => { if (id === P.uid && P.playing) speak(); }, 300);
+    };
+    q.utters.push(ut); if (q.utters.length > 80) q.utters.shift(); // referencias para que no se pierdan los eventos
+    speechSynthesis.speak(ut);
+    q.pending++;
+    q.next = posAfter(pos.bi, pos.si);
+  }
 }
 
 // ---------------- Voz IA (Piper, generada en el teléfono) ----------------
@@ -210,8 +227,15 @@ const IA_VOICES = {
   es: [['es_MX-claude-high', 'Claude · México (≈60 MB)'], ['es_MX-ald-medium', 'Ald · México · hombre (≈60 MB)'],
        ['es_ES-davefx-medium', 'Davefx · España · hombre (≈60 MB)'], ['es_ES-sharvard-medium', 'Sharvard · España (≈75 MB)']],
 };
-const IA = { worker: null, reqId: 0, pending: new Map(), cache: new Map(), waiters: new Map(), busy: false, audio: new Audio(), text: '' };
-IA.audio.preservesPitch = true; IA.audio.mozPreservesPitch = true; IA.audio.webkitPreservesPitch = true;
+const IA = { worker: null, reqId: 0, pending: new Map(), cache: new Map(), waiters: new Map(), busy: false, players: [new Audio(), new Audio()], cur: 0, text: '', stats: [] };
+for (const a of IA.players) { a.preservesPitch = true; a.mozPreservesPitch = true; a.webkitPreservesPitch = true; a.preload = 'auto'; }
+Object.defineProperty(IA, 'audio', { get() { return IA.players[IA.cur]; } });
+IA.stopAll = () => IA.players.forEach(a => a.pause());
+function iaSpeedInfo() {
+  if (!IA.stats.length) return '';
+  const ms = IA.stats.reduce((a, s) => a + s.ms, 0), sec = IA.stats.reduce((a, s) => a + s.seconds, 0);
+  return `Voz IA: genera ${(sec / (ms / 1000)).toFixed(1)}× más rápido que el tiempo real (${IA.threads || 1} núcleo${IA.threads > 1 ? 's' : ''}). Para no tener pausas debe ser mayor que la velocidad elegida (${settings.rate.toFixed(1)}×).`;
+}
 const iaVoiceFor = lang => { const k = langKey(lang); return settings.iaVoices[k] || (IA_VOICES[k] ? IA_VOICES[k][0][0] : settings.iaVoices.en); };
 function iaWorker() {
   if (IA.worker) return IA.worker;
@@ -226,7 +250,7 @@ function iaWorker() {
       $('#overlay-bar').style.width = m.total ? Math.round(100 * m.loaded / m.total) + '%' : '30%';
     } else if (m.type === 'done') {
       const p = IA.pending.get(m.id); IA.pending.delete(m.id); if (!p) return;
-      if (m.ms) IA.lastMs = m.ms;
+      if (m.ms) { IA.lastMs = m.ms; IA.threads = m.threads; if (m.seconds) { IA.stats.push({ ms: m.ms, seconds: m.seconds }); if (IA.stats.length > 20) IA.stats.shift(); } }
       m.error ? p.reject(new Error(m.error)) : p.resolve(m.wav);
     }
   };
@@ -249,7 +273,7 @@ function iaItem(pos) {
   const voice = notice ? iaVoiceFor(settings.noticeLang || 'es') : iaVoiceFor(P.book.lang);
   return { key: pos.bi + ':' + pos.si + ':' + voice, text: sentencesOf(pos.bi)[pos.si], voice };
 }
-const IA_AHEAD = 8;
+const IA_AHEAD = 14;
 async function iaPump() {
   if (IA.busy || !P.book) return;
   let pos = normPos(P.bi, P.si), item = null;
@@ -288,9 +312,21 @@ async function iaSpeak() {
     $('#btn-play').classList.remove('loading');
     if (id !== P.uid || !P.playing) return;
   }
-  const a = IA.audio; IA.text = it.text;
-  a.src = IA.cache.get(it.key);
+  // si el siguiente audio ya está precargado en el otro reproductor, se usa ese (sin hueco)
+  const url = IA.cache.get(it.key);
+  let a = IA.audio;
+  const other = IA.players[1 - IA.cur];
+  if (other.dataset.key === it.key) { IA.cur = 1 - IA.cur; a = other; }
+  else if (a.dataset.key !== it.key) { a.src = url; a.dataset.key = it.key; }
+  IA.text = it.text;
+  a.currentTime = 0;
   a.defaultPlaybackRate = a.playbackRate = settings.rate;
+  for (const p of IA.players) { p.onended = null; p.ontimeupdate = null; }
+  const preloadNext = () => {
+    const n = posAfter(P.bi, P.si); if (!n) return;
+    const nk = iaItem(n).key, nu = IA.cache.get(nk), o = IA.players[1 - IA.cur];
+    if (nu && o.dataset.key !== nk) { o.src = nu; o.dataset.key = nk; o.load(); }
+  };
   a.onended = () => {
     if (id !== P.uid || !P.playing) return;
     const n = posAfter(P.bi, P.si);
@@ -300,8 +336,9 @@ async function iaSpeak() {
   a.ontimeupdate = () => {
     if (id !== P.uid || !a.duration) return;
     // la voz IA no informa palabras: se estima por la proporción del audio ya reproducida
-    const t = IA.text, ci = Math.floor(t.length * Math.min(0.999, a.currentTime / Math.max(0.1, a.duration - 0.12)));
+    const t = IA.text, ci = Math.floor(t.length * Math.min(0.999, a.currentTime / Math.max(0.1, a.duration - 0.04)));
     const start = t.lastIndexOf(' ', ci) + 1; highlightWord(start);
+    preloadNext();
   };
   try { await a.play(); a.playbackRate = settings.rate; }
   catch (e) { if (id === P.uid) { pause(); toast('No se pudo reproducir el audio: ' + e.message, 5000); } }
@@ -317,12 +354,12 @@ function play() {
 function pause() {
   P.playing = false; P.uid++;
   if ('speechSynthesis' in window) speechSynthesis.cancel();
-  IA.audio.pause(); $('#btn-play').classList.remove('loading');
+  IA.stopAll(); $('#btn-play').classList.remove('loading');
   keepAlive.stop(); saveProgress(); saveLibrary(); updatePlayBtn();
 }
 function jump(bi, si = 0) {
   const was = P.playing; P.uid++;
-  if (was) { if ('speechSynthesis' in window) speechSynthesis.cancel(); IA.audio.pause(); }
+  if (was) { if ('speechSynthesis' in window) speechSynthesis.cancel(); IA.stopAll(); }
   P.bi = Math.max(0, Math.min(bi, P.units.length - 1)); P.si = si;
   skipForward(); if (P.bi >= P.units.length) P.bi = P.units.length - 1;
   saveProgress(); renderPosition(true);
@@ -516,7 +553,7 @@ $('#sleep').addEventListener('click', e => {
 function setRate(r) {
   settings.rate = Math.round(Math.max(0.5, Math.min(3, r)) * 10) / 10; saveSettings();
   $('#rate').value = settings.rate; $('#rate-val').textContent = settings.rate.toFixed(1) + '×';
-  if (settings.engine === 'ia') IA.audio.playbackRate = settings.rate;
+  if (settings.engine === 'ia') IA.players.forEach(p => { p.playbackRate = p.defaultPlaybackRate = settings.rate; });
   else if (P.playing) jump(P.bi, P.si);
 }
 $('#rate-down').onclick = () => setRate(settings.rate - 0.1);
@@ -555,6 +592,7 @@ function renderSettings() {
   $('#set-rate-v').textContent = settings.rate.toFixed(1) + '×'; $('#set-pitch-v').textContent = settings.pitch.toFixed(1);
   $('#set-keep').checked = settings.keepAlive; $('#set-wake').checked = settings.wakeLock; $('#set-follow').checked = settings.follow;
   renderRules();
+  $('#diag-ia').textContent = iaSpeedInfo() + (window.crossOriginIsolated ? '' : ' (Modo de varios núcleos no activo: recarga la app una vez.)');
   $('#diag').textContent = `Voces disponibles: ${voices.length} · Síntesis de voz: ${'speechSynthesis' in window ? 'sí' : 'NO'} · Navegador: ${navigator.userAgent}`;
 }
 $('#voices').addEventListener('change', e => {
@@ -594,7 +632,7 @@ $('#engine').addEventListener('click', async e => {
     const buf = await iaCall({ type: 'synth', voice: settings.iaVoices[k], text: k === 'es' ? 'Hola Oscar, así suena esta voz. Ver fragmento de código en libro.' : 'Hello! This is how this voice sounds when it reads your books.' });
     const a = new Audio(URL.createObjectURL(new Blob([buf], { type: 'audio/wav' })));
     a.preservesPitch = true; a.playbackRate = settings.rate; await a.play();
-    $('#diag').textContent = `Voz IA: frase generada en ${IA.lastMs || (Date.now() - t0)} ms. ` + $('#diag').textContent.replace(/^Voz IA:[^.]*\. /, '');
+    $('#diag-ia').textContent = iaSpeedInfo() || `Frase generada en ${Date.now() - t0} ms.`;
   } catch (err) { toast('Voz IA: ' + err.message, 6000); }
   $('#overlay').hidden = true; b.disabled = false; b.textContent = 'Probar'; iaStatus();
 });
@@ -656,4 +694,9 @@ $('#rate').value = settings.rate; $('#rate-val').textContent = settings.rate.toF
 updateSleepLabel();
 if (location.hash) history.replaceState(null, '', location.pathname);
 route();
-if ('serviceWorker' in navigator && location.protocol === 'https:') navigator.serviceWorker.register('sw.js').catch(() => {});
+if ('serviceWorker' in navigator && (location.protocol === 'https:' || location.hostname === 'localhost')) {
+  const reloadForIsolation = () => { if (!window.crossOriginIsolated && navigator.serviceWorker.controller && !sessionStorage.getItem('lv.coi')) { sessionStorage.setItem('lv.coi', '1'); location.reload(); } };
+  // el service worker añade las cabeceras que permiten usar varios núcleos para la Voz IA; hace falta recargar una vez
+  navigator.serviceWorker.register('sw.js').then(reloadForIsolation).catch(() => {});
+  navigator.serviceWorker.addEventListener('controllerchange', reloadForIsolation);
+}
