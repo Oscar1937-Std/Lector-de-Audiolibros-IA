@@ -34,8 +34,9 @@ const DEFAULT_RULES = [
   { id: 'url', on: true, name: 'Quitar direcciones web', type: 'regex', value: 'https?://\\S+', action: 'replace', text: '' },
   { id: 'notes', on: false, name: 'Recuadros de nota/consejo (EPUB)', type: 'marker', value: 'data-type=note', action: 'notice', text: 'Ver nota en libro' },
 ];
+const NATIVE = !!window.AndroidTTS; // dentro de la app Android (APK)
 const settings = Object.assign({
-  engine: 'ia', iaVoices: { en: 'en_US-lessac-medium', es: 'es_MX-claude-high' }, rate: 1, pitch: 1, voices: {}, noticeVoice: '', noticeLang: 'es', keepAlive: true, wakeLock: false, follow: true,
+  engine: NATIVE ? 'nativo' : 'ia', nativeVoices: { en: '', es: '' }, iaVoices: { en: 'en_US-lessac-medium', es: 'es_MX-claude-high' }, rate: 1, pitch: 1, voices: {}, noticeVoice: '', noticeLang: 'es', keepAlive: true, wakeLock: false, follow: true,
   rules: DEFAULT_RULES,
 }, LS.get('settings', {}));
 const saveSettings = () => LS.set('settings', settings);
@@ -171,6 +172,7 @@ function advanceBlock() {
 function speak() {
   if (!P.playing) return;
   if (settings.engine === 'ia') return iaSpeak();
+  if (settings.engine === 'nativo' && NATIVE) return nativeSpeak();
   if (P.sleepAt && Date.now() >= P.sleepAt) { setSleep(0); pause(); toast('Temporizador: lectura pausada'); return; }
   const start = normPos(P.bi, P.si);
   if (!start) { pause(); P.bi = P.units.length - 1; toast('Fin del libro'); return; }
@@ -344,17 +346,60 @@ async function iaSpeak() {
   catch (e) { if (id === P.uid) { pause(); toast('No se pudo reproducir el audio: ' + e.message, 5000); } }
 }
 
+// ---------------- Voz nativa (app Android: servicio en primer plano) ----------------
+function nativeSpeak() {
+  const start = normPos(P.bi, P.si);
+  if (!start) { pause(); P.bi = P.units.length - 1; toast('Fin del libro'); return; }
+  P.bi = start.bi; P.si = start.si; saveProgress(); renderPosition();
+  const items = [], bookLang = P.book.lang || 'en';
+  for (let pos = start, n = 0; pos && n < 4000; n++, pos = posAfter(pos.bi, pos.si)) {
+    const notice = P.units[pos.bi].type === 'notice';
+    const lang = notice ? (settings.noticeLang || 'es') : bookLang;
+    items.push({ k: pos.bi + ':' + pos.si, t: sentencesOf(pos.bi)[pos.si], l: lang, v: settings.nativeVoices[langKey(lang)] || '', c: chapterOf(pos.bi) });
+  }
+  P.nativeLastKey = items.length ? items[items.length - 1].k : '';
+  P.nativeMore = items.length >= 4000;
+  AndroidTTS.play(JSON.stringify({ bookId: P.meta.id, items, rate: settings.rate, pitch: settings.pitch, sleepAt: P.sleepAt || 0, stopChapter: P.sleepChapter >= 0 ? P.sleepChapter : -1 }));
+}
+window.__native = {
+  onStart(key) {
+    if (!P.book || !P.playing) return;
+    const [bi, si] = key.split(':').map(Number);
+    P.bi = bi; P.si = si; saveProgress(); renderPosition();
+    if (P.nativeMore && key === P.nativeLastKey) nativeSpeak(); // se acabó la cola enviada: mandar más
+  },
+  onRange(key, start, end) { if (P.book && key === P.bi + ':' + P.si) highlightWord(start, end - start); },
+  onStop(reason) {
+    P.playing = false; updatePlayBtn(); saveLibrary();
+    const msg = { sleep: 'Temporizador: lectura pausada', chapter: 'Fin del capítulo: lectura pausada', end: 'Fin del libro', error: 'El motor de voz falló varias veces', engine: 'No se pudo iniciar el motor de voz del teléfono' }[reason];
+    if (reason === 'sleep' || reason === 'chapter') setSleep(0);
+    if (msg) toast(msg, 4000);
+  },
+};
+function nativeSync() {
+  // al volver a la app: adoptar la posición a la que llegó el servicio con la pantalla apagada
+  if (!NATIVE || !P.book || !P.meta) return;
+  const key = AndroidTTS.position(P.meta.id);
+  if (key) { const [bi, si] = key.split(':').map(Number); if (bi < P.units.length && (bi !== P.bi || si !== P.si)) { P.bi = bi; P.si = si; saveProgress(); renderPosition(true); } }
+  const playingNow = AndroidTTS.isPlaying();
+  if (settings.engine === 'nativo' && P.playing !== playingNow) { P.playing = playingNow; updatePlayBtn(); }
+}
+let nativeVoices = [];
+function loadNativeVoices() { if (NATIVE) { try { nativeVoices = JSON.parse(AndroidTTS.voices()); } catch (e) { nativeVoices = []; } } return nativeVoices; }
+
 function play() {
-  if (settings.engine !== 'ia' && !('speechSynthesis' in window)) { toast('Este navegador no tiene voces del sistema: usa la Voz IA en Ajustes'); return; }
+  if (settings.engine === 'sistema' && !('speechSynthesis' in window)) { toast('Este navegador no tiene voces del sistema: usa la Voz IA en Ajustes'); return; }
   P.playing = true; P.errors = 0; P.uid++;
   if ('speechSynthesis' in window) speechSynthesis.cancel();
-  keepAlive.start(); updatePlayBtn();
+  if (settings.engine !== 'nativo') keepAlive.start();
+  updatePlayBtn();
   setTimeout(speak, 60);
 }
 function pause() {
   P.playing = false; P.uid++;
   if ('speechSynthesis' in window) speechSynthesis.cancel();
   IA.stopAll(); $('#btn-play').classList.remove('loading');
+  if (NATIVE) AndroidTTS.stop();
   keepAlive.stop(); saveProgress(); saveLibrary(); updatePlayBtn();
 }
 function jump(bi, si = 0) {
@@ -452,6 +497,7 @@ async function openBook(id) {
   P.renderedCh = -1;
   $('#reader-title').textContent = book.title;
   $('#seek').max = Math.max(0, P.units.length - 1);
+  nativeSync();
   show('screen-reader'); renderPosition(true); updatePlayBtn(); setupMediaSession();
   location.hash = 'leer';
 }
@@ -580,11 +626,18 @@ function renderSettings() {
   const langs = [...new Set(['en', 'es', ...library.map(b => langKey(b.lang))])];
   const names = { en: 'inglés', es: 'español', fr: 'francés', pt: 'portugués', de: 'alemán', it: 'italiano' };
   const iaSel = (k, label) => `<label>${label}<div class="row"><select data-ia="${k}">${IA_VOICES[k].map(([id, n]) => `<option value="${id}" ${settings.iaVoices[k] === id ? 'selected' : ''}>${n}</option>`).join('')}</select><button data-iatest="${k}">Probar</button></div><span class="hint" data-iastat="${k}"></span></label>`;
-  $('#engine').innerHTML = `<label>Motor de voz<select id="set-engine"><option value="ia" ${settings.engine === 'ia' ? 'selected' : ''}>Voz IA (Piper): velocidad real y sigue con la pantalla apagada</option><option value="sistema" ${settings.engine !== 'ia' ? 'selected' : ''}>Voces del teléfono (sistema)</option></select></label>
+  const nv = loadNativeVoices();
+  const nSel = (k, label) => `<label>${label}<div class="row"><select data-nv="${k}"><option value="">Automática</option>${nv.filter(v => langKey(v.lang) === k).map(v => `<option value="${esc(v.name)}" ${settings.nativeVoices[k] === v.name ? 'selected' : ''}>${esc(v.name)}${v.network ? ' ☁' : ''}</option>`).join('')}</select><button data-nvtest="${k}">Probar</button></div></label>`;
+  let engHtml = '';
+  if (NATIVE) { try { const e = JSON.parse(AndroidTTS.engines()); engHtml = `<label>Motor de voz del teléfono<select id="nv-engine"><option value="">Predeterminado (${esc(e.default || '')})</option>${(e.engines || []).map(x => `<option value="${esc(x.name)}" ${e.selected === x.name ? 'selected' : ''}>${esc(x.label)}</option>`).join('')}</select></label>`; } catch (err) {} }
+  const opt = (v, t) => `<option value="${v}" ${settings.engine === v ? 'selected' : ''}>${t}</option>`;
+  $('#engine').innerHTML = `<label>Motor de voz<select id="set-engine">${NATIVE ? opt('nativo', 'Voz del teléfono (app): sigue con la pantalla apagada') : ''}${opt('ia', 'Voz IA (Piper): velocidad real' + (NATIVE ? '' : ' y sigue con la pantalla apagada'))}${opt('sistema', 'Voces del teléfono (navegador)')}</select></label>
+    <div ${settings.engine === 'nativo' ? '' : 'hidden'}>${engHtml}${nv.length ? '' : '<p class="warn">Cargando voces del teléfono… vuelve a abrir Ajustes en unos segundos.</p>'}${nSel('en', 'Voz para libros en inglés')}${nSel('es', 'Voz en español (avisos y libros en español)')}
+    <div class="row"><button id="nv-settings">Ajustes de voz del teléfono</button>${NATIVE && AndroidTTS.batteryOptimized() ? '<button id="nv-battery">Permitir uso en segundo plano</button>' : ''}</div></div>
     <div ${settings.engine === 'ia' ? '' : 'hidden'}>${iaSel('en', 'Voz IA para libros en inglés')}${iaSel('es', 'Voz IA en español (avisos y libros en español)')}
     <p class="hint">La voz se descarga una sola vez (necesita internet) y queda guardada en el teléfono. Después funciona sin conexión.</p></div>`;
   iaStatus();
-  $('#voices').hidden = settings.engine === 'ia';
+  $('#voices').hidden = settings.engine !== 'sistema';
   $('#voices').innerHTML = (voices.length ? '' : '<p class="warn">El navegador no informa voces todavía. Si sigue vacío, instala o activa un motor de texto a voz en Ajustes del teléfono → Accesibilidad → Texto a voz, o prueba otro navegador.</p>') +
     langs.map(l => `<label>Voz para libros en ${names[l] || l}<div class="row"><select data-lang="${l}">${voiceOptions(l, settings.voices[l])}</select><button data-test="${l}">Probar</button></div></label>`).join('') +
     `<label>Voz para los avisos (ej. "Ver fragmento de código")<div class="row"><select id="notice-voice">${voiceOptions(settings.noticeLang, settings.noticeVoice)}</select><button data-test="notice">Probar</button></div></label>`;
@@ -621,10 +674,16 @@ async function iaStatus() {
   }
 }
 $('#engine').addEventListener('change', e => {
+  if (e.target.id === 'nv-engine') { AndroidTTS.setEngine(e.target.value); settings.nativeVoices = { en: '', es: '' }; saveSettings(); setTimeout(renderSettings, 1500); return; }
+  if (e.target.dataset.nv) { settings.nativeVoices[e.target.dataset.nv] = e.target.value; saveSettings(); return; }
   if (e.target.id === 'set-engine') { settings.engine = e.target.value; saveSettings(); renderSettings(); }
   else if (e.target.dataset.ia) { settings.iaVoices[e.target.dataset.ia] = e.target.value; saveSettings(); iaStatus(); }
 });
 $('#engine').addEventListener('click', async e => {
+  if (e.target.id === 'nv-settings') { AndroidTTS.openTtsSettings(); return; }
+  if (e.target.id === 'nv-battery') { AndroidTTS.askBattery(); return; }
+  const nb = e.target.closest('[data-nvtest]');
+  if (nb) { const k = nb.dataset.nvtest; AndroidTTS.preview(k === 'es' ? 'Hola Oscar, así suena esta voz. Ver fragmento de código en libro.' : 'Hello! This is how this voice sounds when it reads your books.', k === 'es' ? 'es-MX' : 'en-US', settings.nativeVoices[k] || '', settings.rate, settings.pitch); return; }
   const b = e.target.closest('[data-iatest]'); if (!b) return;
   const k = b.dataset.iatest; b.disabled = true; b.textContent = 'Generando…';
   try {
@@ -687,14 +746,14 @@ function route() {
 }
 window.addEventListener('hashchange', route);
 $('#btn-settings-back').onclick = () => history.back();
-document.addEventListener('visibilitychange', () => { if (document.hidden) { saveProgress(); saveLibrary(); } });
+document.addEventListener('visibilitychange', () => { if (document.hidden) { saveProgress(); saveLibrary(); } else nativeSync(); });
 window.addEventListener('pagehide', () => { saveProgress(); saveLibrary(); });
 
 $('#rate').value = settings.rate; $('#rate-val').textContent = settings.rate.toFixed(1) + '×';
 updateSleepLabel();
 if (location.hash) history.replaceState(null, '', location.pathname);
 route();
-if ('serviceWorker' in navigator && (location.protocol === 'https:' || location.hostname === 'localhost')) {
+if (!NATIVE && 'serviceWorker' in navigator && (location.protocol === 'https:' || location.hostname === 'localhost')) {
   const reloadForIsolation = () => { if (!window.crossOriginIsolated && navigator.serviceWorker.controller && !sessionStorage.getItem('lv.coi')) { sessionStorage.setItem('lv.coi', '1'); location.reload(); } };
   // el service worker añade las cabeceras que permiten usar varios núcleos para la Voz IA; hace falta recargar una vez
   navigator.serviceWorker.register('sw.js').then(reloadForIsolation).catch(() => {});

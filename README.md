@@ -39,3 +39,12 @@ pdf.js (Apache 2.0), JSZip (MIT), ONNX Runtime Web (MIT), piper-wasm (MIT) con d
 ## Novedades v0.4
 - Voz IA más rápida: usa varios núcleos del procesador (la app se recarga sola una vez para activarlo) y deja el siguiente audio precargado para que no haya silencios entre frases. En ⚙ Ajustes → Diagnóstico verás cuántas veces más rápido que el tiempo real genera tu teléfono.
 - Voz del sistema (p. ej. SherpaTTS): ahora se dejan unas 30 frases en la cola del motor de voz del teléfono, para que siga hablando aunque el navegador se congele con la pantalla apagada.
+
+## App Android (APK)
+La versión APK usa el motor de voz del teléfono (por ejemplo SherpaTTS) desde un servicio con notificación, así que sigue leyendo con la pantalla apagada o fuera de la app.
+1. En el teléfono abre https://github.com/Oscar1937-Std/Lector-de-Audiolibros-IA/releases/latest/download/lector-en-voz.apk
+2. Abre el archivo descargado y permite «instalar apps desconocidas» para Brave cuando lo pida.
+3. Abre «Lector en voz», acepta las notificaciones y añade tus libros (la biblioteca de la app web no se comparte con la APK).
+4. En ⚙ Ajustes: Motor de voz del teléfono → SherpaTTS, elige las voces y toca «Permitir uso en segundo plano».
+5. Huawei: Ajustes → Batería → Inicio de aplicaciones → Lector en voz → Gestionar manualmente (activa las 3 opciones).
+Las actualizaciones se instalan encima, sin perder la biblioteca.

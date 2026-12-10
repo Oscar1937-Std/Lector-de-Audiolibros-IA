@@ -1,0 +1,35 @@
+plugins { id 'com.android.application' }
+
+android {
+    namespace 'io.github.oscar1937.lector'
+    compileSdk 34
+    defaultConfig {
+        applicationId 'io.github.oscar1937.lector'
+        minSdk 24
+        targetSdk 34
+        versionCode (System.getenv('GITHUB_RUN_NUMBER') ?: '1') as int
+        versionName '0.5.' + (System.getenv('GITHUB_RUN_NUMBER') ?: '0')
+    }
+    signingConfigs {
+        // Llave sólo para esta app personal: permite instalar actualizaciones sin desinstalar (y sin perder la biblioteca)
+        personal {
+            storeFile file('../lector.keystore')
+            storePassword 'lectorenvoz'
+            keyAlias 'lector'
+            keyPassword 'lectorenvoz'
+        }
+    }
+    buildTypes {
+        debug { signingConfig signingConfigs.personal }
+        release { signingConfig signingConfigs.personal; minifyEnabled false }
+    }
+    compileOptions {
+        sourceCompatibility JavaVersion.VERSION_17
+        targetCompatibility JavaVersion.VERSION_17
+    }
+    androidResources { noCompress += ['wasm', 'data', 'onnx'] }
+}
+
+dependencies {
+    implementation 'androidx.webkit:webkit:1.11.0'
+}
