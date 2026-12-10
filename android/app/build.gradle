@@ -7,8 +7,9 @@ android {
         applicationId 'io.github.oscar1937.lector'
         minSdk 24
         targetSdk 34
-        versionCode (System.getenv('GITHUB_RUN_NUMBER') ?: '1') as int
-        versionName '0.5.' + (System.getenv('GITHUB_RUN_NUMBER') ?: '0')
+        def run = System.getenv('GITHUB_RUN_NUMBER') ?: '1'
+        versionCode Integer.parseInt(run)
+        versionName "0.5.${run}"
     }
     signingConfigs {
         // Llave sólo para esta app personal: permite instalar actualizaciones sin desinstalar (y sin perder la biblioteca)
