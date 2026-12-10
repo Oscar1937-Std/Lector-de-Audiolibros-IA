@@ -1,0 +1,81 @@
+<!DOCTYPE html>
+<html lang="es">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="theme-color" content="#1d2733">
+<title>Lector en voz</title>
+<link rel="manifest" href="manifest.json">
+<link rel="icon" href="icon-192.png">
+<link rel="apple-touch-icon" href="icon-192.png">
+<link rel="stylesheet" href="style.css">
+</head>
+<body>
+<section id="screen-library" class="screen">
+  <header><h1>📚 Mi biblioteca</h1><button id="btn-settings" class="icon" title="Ajustes">⚙</button></header>
+  <main>
+    <label class="add">＋ Añadir libro (PDF o EPUB)<input id="file-input" type="file" accept=".pdf,.epub,application/pdf,application/epub+zip" multiple hidden></label>
+    <div id="library-list"></div>
+  </main>
+</section>
+
+<section id="screen-reader" class="screen" hidden>
+  <header>
+    <button id="btn-back" class="icon" title="Biblioteca">‹</button>
+    <div class="titles"><div id="reader-title"></div><div id="chapter-name"></div></div>
+    <button id="btn-toc" class="icon" title="Capítulos">☰</button>
+    <button id="btn-settings2" class="icon" title="Ajustes">⚙</button>
+  </header>
+  <main id="text"></main>
+  <footer id="player">
+    <div class="row seekrow"><input id="seek" type="range" min="0" max="0" value="0"><span id="pos"></span></div>
+    <div class="row ctrls">
+      <button id="btn-pc" title="Capítulo anterior">⏮</button>
+      <button id="btn-pp" title="Párrafo anterior">«</button>
+      <button id="btn-ps" title="Frase anterior">‹</button>
+      <button id="btn-play" class="play" title="Reproducir / pausar">▶</button>
+      <button id="btn-ns" title="Frase siguiente">›</button>
+      <button id="btn-np" title="Párrafo siguiente">»</button>
+      <button id="btn-nc" title="Capítulo siguiente">⏭</button>
+    </div>
+    <div class="row small"><span>Velocidad</span><button id="rate-down" class="mini">−</button><input id="rate" type="range" min="0.5" max="3" step="0.1"><button id="rate-up" class="mini">+</button><span id="rate-val"></span><button id="btn-sleep" title="Pausa programada">⏲ Pausa</button></div>
+  </footer>
+  <div id="sleep" class="sheet short" hidden><div class="sheet-head"><b>Pausar la lectura…</b><button id="sleep-close" class="icon">✕</button></div>
+    <div class="sleep-grid">
+      <button data-min="5">5 min</button><button data-min="10">10 min</button><button data-min="15">15 min</button><button data-min="20">20 min</button>
+      <button data-min="30">30 min</button><button data-min="45">45 min</button><button data-min="60">1 hora</button><button data-min="90">1 h 30</button>
+    </div>
+    <div class="row sleep-custom"><input id="sleep-custom" type="number" min="1" max="600" inputmode="numeric" placeholder="Otro"><span>minutos</span><button data-min="custom">Aplicar</button></div>
+    <div class="row sleep-custom"><button data-min="chapter" class="grow">Al terminar este capítulo</button><button data-min="0" class="grow">Desactivar</button></div>
+  </div>
+  <div id="toc" class="sheet" hidden><div class="sheet-head"><b>Capítulos</b><button id="toc-close" class="icon">✕</button></div><ol id="toc-list"></ol></div>
+</section>
+
+<section id="screen-settings" class="screen" hidden>
+  <header><button id="btn-settings-back" class="icon">‹</button><h1>Ajustes</h1></header>
+  <main class="settings">
+    <h2>Voz</h2>
+    <div id="voices"></div>
+    <label>Velocidad <span id="set-rate-v"></span><input id="set-rate" type="range" min="0.5" max="3" step="0.1"></label>
+    <label>Tono <span id="set-pitch-v"></span><input id="set-pitch" type="range" min="0.5" max="2" step="0.1"></label>
+    <h2>Reglas de lectura</h2>
+    <p class="hint">Las reglas se aplican en orden. Un bloque que coincide se reemplaza por un aviso hablado o se omite. «Marca en el EPUB» busca en las etiquetas, clases y atributos del libro (p. ej. <code>data-type=note</code>, <code>sidebar</code>, <code>figure</code>).</p>
+    <div id="rules"></div>
+    <div class="row"><button id="rule-add">＋ Nueva regla</button><button id="rule-reset">Restaurar reglas</button></div>
+    <h2>Reproducción</h2>
+    <label class="check"><input id="set-keep" type="checkbox"> Seguir leyendo con la pantalla apagada (audio silencioso de fondo)</label>
+    <label class="check"><input id="set-wake" type="checkbox"> Mantener la pantalla encendida mientras lee</label>
+    <label class="check"><input id="set-follow" type="checkbox"> Desplazar el texto para seguir la lectura</label>
+    <h2>Diagnóstico</h2>
+    <p id="diag" class="hint"></p>
+    <p class="hint">Versión 0.2 · Los libros se guardan sólo en este teléfono.</p>
+  </main>
+</section>
+
+<div id="overlay" hidden><div class="box"><p id="overlay-msg"></p><div class="bar"><i id="overlay-bar"></i></div></div></div>
+<div id="toast" hidden></div>
+<script src="lib/jszip.min.js"></script>
+<script src="parsers.js"></script>
+<script src="app.js"></script>
+</body>
+</html>

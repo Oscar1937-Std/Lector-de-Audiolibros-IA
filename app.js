@@ -1,0 +1,517 @@
+'use strict';
+const $ = s => document.querySelector(s);
+const $$ = s => Array.from(document.querySelectorAll(s));
+const esc = s => String(s).replace(/[&<>"]/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c]));
+
+// ---------------- Almacenamiento ----------------
+const DB = (() => {
+  let dbp;
+  const open = () => dbp || (dbp = new Promise((res, rej) => {
+    const r = indexedDB.open('lector-voz', 1);
+    r.onupgradeneeded = () => { r.result.createObjectStore('files'); r.result.createObjectStore('books'); };
+    r.onsuccess = () => res(r.result); r.onerror = () => rej(r.error);
+  }));
+  const tx = async (store, mode, fn) => {
+    const d = await open();
+    return new Promise((res, rej) => {
+      const t = d.transaction(store, mode); const req = fn(t.objectStore(store));
+      t.oncomplete = () => res(req ? req.result : undefined); t.onerror = () => rej(t.error); t.onabort = () => rej(t.error);
+    });
+  };
+  return { get: (s, k) => tx(s, 'readonly', o => o.get(k)), put: (s, k, v) => tx(s, 'readwrite', o => o.put(v, k)), del: (s, k) => tx(s, 'readwrite', o => o.delete(k)) };
+})();
+
+const LS = {
+  get: (k, d) => { try { const v = localStorage.getItem('lv.' + k); return v ? JSON.parse(v) : d; } catch (e) { return d; } },
+  set: (k, v) => localStorage.setItem('lv.' + k, JSON.stringify(v)),
+};
+
+const DEFAULT_RULES = [
+  { id: 'code', on: true, name: 'Bloques de código', type: 'kind', value: 'code', action: 'notice', text: 'Ver fragmento de código en libro' },
+  { id: 'table', on: true, name: 'Tablas', type: 'kind', value: 'table', action: 'notice', text: 'Ver tabla en libro' },
+  { id: 'hdr', on: true, name: 'Encabezados y números de página (PDF)', type: 'kind', value: 'hdr', action: 'skip', text: '' },
+  { id: 'index', on: true, name: 'Índice alfabético del final (EPUB)', type: 'marker', value: 'data-type=index', action: 'skip', text: '' },
+  { id: 'url', on: true, name: 'Quitar direcciones web', type: 'regex', value: 'https?://\\S+', action: 'replace', text: '' },
+  { id: 'notes', on: false, name: 'Recuadros de nota/consejo (EPUB)', type: 'marker', value: 'data-type=note', action: 'notice', text: 'Ver nota en libro' },
+];
+const settings = Object.assign({
+  rate: 1, pitch: 1, voices: {}, noticeVoice: '', noticeLang: 'es', keepAlive: true, wakeLock: false, follow: true,
+  rules: DEFAULT_RULES,
+}, LS.get('settings', {}));
+const saveSettings = () => LS.set('settings', settings);
+let library = LS.get('library', []);
+const saveLibrary = () => LS.set('library', library);
+const progressOf = id => LS.get('prog.' + id, { bi: 0, si: 0 });
+
+// ---------------- Utilidades ----------------
+function toast(msg, ms = 2500) {
+  const t = $('#toast'); t.textContent = msg; t.hidden = false;
+  clearTimeout(toast._t); toast._t = setTimeout(() => t.hidden = true, ms);
+}
+function show(screen) { $$('.screen').forEach(s => s.hidden = s.id !== screen); window.scrollTo(0, 0); }
+const langKey = l => (l || 'en').toLowerCase().split(/[-_]/)[0];
+
+function splitSentences(t) {
+  const raw = t.split(/(?<=[.!?…]["'”’)\]]*)\s+(?=\S)/);
+  const out = [];
+  for (let p of raw) {
+    p = p.trim(); if (!p) continue;
+    const last = out[out.length - 1];
+    if (last && (last.length < 30 || /\b(e\.g|i\.e|etc|Mr|Mrs|Dr|vs|Fig|cf|p|pp|No|St|Sr|Sra|Ej|Cap)\.$/i.test(last))) out[out.length - 1] = last + ' ' + p;
+    else out.push(p);
+  }
+  const res = [];
+  for (const s of out) {
+    let rest = s;
+    while (rest.length > 280) {
+      let cut = rest.lastIndexOf(', ', 250);
+      if (cut < 80) cut = rest.lastIndexOf(' ', 250);
+      if (cut < 40) cut = 250;
+      res.push(rest.slice(0, cut + 1).trim()); rest = rest.slice(cut + 1);
+    }
+    if (rest.trim()) res.push(rest.trim());
+  }
+  return res;
+}
+
+// ---------------- Reglas ----------------
+function compileRules() {
+  return settings.rules.filter(r => r.on && r.value).map(r => {
+    let re = null;
+    if (r.type === 'regex') { try { re = new RegExp(r.value, 'gi'); } catch (e) { re = null; } }
+    return Object.assign({}, r, { re, mv: r.value.toLowerCase() });
+  });
+}
+function computeUnits(blocks) {
+  const rules = compileRules();
+  return blocks.map(b => {
+    for (const r of rules) {
+      let hit = false;
+      if (r.type === 'kind') hit = b.k === r.value;
+      else if (r.type === 'marker') hit = !!b.s && b.s.toLowerCase().includes(r.mv);
+      else if (r.type === 'regex' && r.re && r.action !== 'replace') { r.re.lastIndex = 0; hit = r.re.test(b.t); }
+      if (hit) return r.action === 'skip' ? { type: 'skip', rule: r.name } : { type: 'notice', text: r.text || 'Ver en libro', rule: r.name };
+    }
+    let t = b.t;
+    if (b.k === 'code') t = t.replace(/\s+/g, ' ');
+    for (const r of rules) if (r.type === 'regex' && r.re && r.action === 'replace') t = t.replace(r.re, r.text || '');
+    t = t.replace(/\s+/g, ' ').trim();
+    return t && /[\p{L}\p{N}]/u.test(t) ? { type: 'say', text: t } : { type: 'skip', rule: 'vacío' };
+  });
+}
+
+// ---------------- Voces ----------------
+let voices = [];
+function loadVoices() {
+  if (!('speechSynthesis' in window)) return;
+  voices = speechSynthesis.getVoices();
+  if (!$('#screen-settings').hidden) renderSettings();
+}
+if ('speechSynthesis' in window) { loadVoices(); speechSynthesis.onvoiceschanged = loadVoices; setTimeout(loadVoices, 800); }
+const QUALITY = /natural|neural|premium|enhanced|online|wavenet|high/i;
+function pickVoice(lang, uri) {
+  if (uri) { const v = voices.find(v => v.voiceURI === uri); if (v) return v; }
+  const k = langKey(lang);
+  const cands = voices.filter(v => langKey(v.lang) === k);
+  return cands.find(v => QUALITY.test(v.name)) || cands.find(v => v.default) || cands[0] || null;
+}
+
+// ---------------- Mantener activo en segundo plano ----------------
+const keepAlive = (() => {
+  let audio, wake;
+  function silentWavUrl() {
+    const sr = 8000, n = sr * 2, buf = new ArrayBuffer(44 + n), v = new DataView(buf);
+    const w = (o, s) => [...s].forEach((c, i) => v.setUint8(o + i, c.charCodeAt(0)));
+    w(0, 'RIFF'); v.setUint32(4, 36 + n, true); w(8, 'WAVE'); w(12, 'fmt '); v.setUint32(16, 16, true);
+    v.setUint16(20, 1, true); v.setUint16(22, 1, true); v.setUint32(24, sr, true); v.setUint32(28, sr, true);
+    v.setUint16(32, 1, true); v.setUint16(34, 8, true); w(36, 'data'); v.setUint32(40, n, true);
+    for (let i = 0; i < n; i++) v.setUint8(44 + i, 128);
+    return URL.createObjectURL(new Blob([buf], { type: 'audio/wav' }));
+  }
+  return {
+    async start() {
+      if (settings.keepAlive) {
+        if (!audio) { audio = new Audio(silentWavUrl()); audio.loop = true; audio.volume = 0.01; }
+        audio.play().catch(() => {});
+      }
+      if (settings.wakeLock && 'wakeLock' in navigator && !wake) { try { wake = await navigator.wakeLock.request('screen'); wake.onrelease = () => wake = null; } catch (e) {} }
+    },
+    stop() { if (audio) audio.pause(); if (wake) { wake.release().catch(() => {}); wake = null; } },
+  };
+})();
+
+// ---------------- Reproductor ----------------
+const P = { sleepChapter: -1, book: null, meta: null, units: [], bi: 0, si: 0, playing: false, uid: 0, utter: null, errors: 0, sleepAt: 0, renderedCh: -1 };
+
+function sentencesOf(i) {
+  const u = P.units[i]; if (!u) return [];
+  if (u.type === 'say') return u.s || (u.s = splitSentences(u.text));
+  if (u.type === 'notice') return [u.text];
+  return [];
+}
+function chapterOf(bi) {
+  const ch = P.book.chapters; let c = 0;
+  for (let i = 0; i < ch.length; i++) if (ch[i].b <= bi) c = i; else break;
+  return c;
+}
+function saveProgress() {
+  if (!P.meta) return;
+  LS.set('prog.' + P.meta.id, { bi: P.bi, si: P.si, at: Date.now() });
+  P.meta.lastRead = Date.now();
+}
+function skipForward() {
+  while (P.bi < P.units.length && P.units[P.bi].type === 'skip') { P.bi++; P.si = 0; }
+}
+function advanceBlock() {
+  const u = P.units[P.bi]; P.bi++; P.si = 0;
+  if (u && u.type === 'notice') // no repetir el mismo aviso en bloques seguidos
+    while (P.bi < P.units.length && (P.units[P.bi].type === 'skip' || (P.units[P.bi].type === 'notice' && P.units[P.bi].text === u.text))) P.bi++;
+}
+
+function speak() {
+  if (!P.playing) return;
+  if (P.sleepAt && Date.now() >= P.sleepAt) { P.sleepAt = 0; pause(); toast('Temporizador: lectura pausada'); return; }
+  skipForward();
+  if (P.sleepChapter >= 0 && chapterOf(P.bi) !== P.sleepChapter) { setSleep(0); pause(); toast('Fin del capítulo: lectura pausada'); return; }
+  if (P.bi >= P.units.length) { pause(); P.bi = P.units.length - 1; toast('Fin del libro'); return; }
+  const ss = sentencesOf(P.bi);
+  if (P.si >= ss.length) { advanceBlock(); return speak(); }
+  saveProgress(); renderPosition();
+  const u = P.units[P.bi];
+  const ut = new SpeechSynthesisUtterance(ss[P.si]);
+  const notice = u.type === 'notice';
+  const v = notice ? pickVoice(settings.noticeLang, settings.noticeVoice) : pickVoice(P.book.lang, settings.voices[langKey(P.book.lang)]);
+  if (v) { ut.voice = v; ut.lang = v.lang; } else ut.lang = notice ? settings.noticeLang : P.book.lang;
+  ut.rate = settings.rate; ut.pitch = settings.pitch;
+  const id = ++P.uid;
+  ut.onboundary = e => { if (id === P.uid && (e.name === 'word' || e.name === undefined)) highlightWord(e.charIndex, e.charLength); };
+  ut.onend = () => {
+    if (id !== P.uid || !P.playing) return;
+    P.errors = 0; P.si++;
+    if (P.si >= ss.length) advanceBlock();
+    speak();
+  };
+  ut.onerror = e => {
+    if (id !== P.uid || e.error === 'interrupted' || e.error === 'canceled') return;
+    console.warn('TTS', e.error);
+    if (++P.errors > 3) { pause(); toast('El motor de voz falló: ' + e.error, 5000); return; }
+    setTimeout(() => { if (id === P.uid && P.playing) speak(); }, 300);
+  };
+  P.utter = ut; // evita que el navegador lo descarte antes de terminar
+  speechSynthesis.speak(ut);
+}
+function play() {
+  if (!('speechSynthesis' in window)) { toast('Este navegador no tiene síntesis de voz'); return; }
+  P.playing = true; P.errors = 0; P.uid++;
+  speechSynthesis.cancel(); keepAlive.start(); updatePlayBtn();
+  setTimeout(speak, 60);
+}
+function pause() {
+  P.playing = false; P.uid++;
+  if ('speechSynthesis' in window) speechSynthesis.cancel();
+  keepAlive.stop(); saveProgress(); saveLibrary(); updatePlayBtn();
+}
+function jump(bi, si = 0) {
+  const was = P.playing; P.uid++;
+  if (was) speechSynthesis.cancel();
+  P.bi = Math.max(0, Math.min(bi, P.units.length - 1)); P.si = si;
+  skipForward(); if (P.bi >= P.units.length) P.bi = P.units.length - 1;
+  saveProgress(); renderPosition(true);
+  if (was) setTimeout(() => { if (P.playing) speak(); }, 80);
+}
+const prevSpoken = from => { let i = from; while (i > 0 && P.units[i - 1].type === 'skip') i--; return Math.max(0, i - 1); };
+const nav = {
+  nextSentence() { const ss = sentencesOf(P.bi); if (P.si + 1 < ss.length) jump(P.bi, P.si + 1); else { advanceBlock(); jump(P.bi); } },
+  prevSentence() { if (P.si > 0) jump(P.bi, P.si - 1); else { const i = prevSpoken(P.bi); jump(i, Math.max(0, sentencesOf(i).length - 1)); } },
+  nextPara() { advanceBlock(); jump(P.bi); },
+  prevPara() { if (P.si > 0) jump(P.bi, 0); else jump(prevSpoken(P.bi)); },
+  nextChapter() { const c = chapterOf(P.bi); if (c + 1 < P.book.chapters.length) jump(P.book.chapters[c + 1].b); },
+  prevChapter() { const c = chapterOf(P.bi), st = P.book.chapters[c].b; jump(P.bi - st > 3 || c === 0 ? st : P.book.chapters[c - 1].b); },
+};
+
+function setupMediaSession() {
+  if (!('mediaSession' in navigator)) return;
+  const ms = navigator.mediaSession;
+  ms.metadata = new MediaMetadata({ title: P.book.chapters[chapterOf(P.bi)].title, artist: P.meta.title, album: 'Lector en voz' });
+  const h = (a, f) => { try { ms.setActionHandler(a, f); } catch (e) {} };
+  h('play', play); h('pause', pause); h('stop', pause);
+  h('nexttrack', nav.nextPara); h('previoustrack', nav.prevPara);
+  h('seekforward', nav.nextPara); h('seekbackward', nav.prevPara);
+}
+
+// ---------------- Biblioteca ----------------
+function renderLibrary() {
+  const list = $('#library-list');
+  if (!library.length) { list.innerHTML = '<p class="empty">Tu biblioteca está vacía. Toca <b>＋ Añadir libro</b> para elegir un PDF o EPUB del teléfono.</p>'; return; }
+  const sorted = [...library].sort((a, b) => (b.lastRead || b.added) - (a.lastRead || a.added));
+  list.innerHTML = sorted.map(m => {
+    const pr = progressOf(m.id); const pct = m.blocks ? Math.round(100 * pr.bi / Math.max(1, m.blocks - 1)) : 0;
+    return `<div class="book" data-id="${m.id}">
+      <div class="book-main" data-act="open"><div class="book-type">${m.type.toUpperCase()}</div>
+        <div><div class="book-title">${esc(m.title)}</div><div class="book-sub">${pct}% · ${m.lastRead ? 'leído ' + new Date(m.lastRead).toLocaleDateString() : 'sin empezar'}</div>
+        <div class="bar"><i style="width:${pct}%"></i></div></div></div>
+      <div class="book-actions"><button data-act="reparse" title="Volver a procesar">⟳</button><button data-act="del" title="Eliminar">🗑</button></div></div>`;
+  }).join('');
+}
+$('#library-list').addEventListener('click', async e => {
+  const el = e.target.closest('[data-act]'); if (!el) return;
+  const id = el.closest('.book').dataset.id; const m = library.find(b => b.id === id);
+  if (el.dataset.act === 'open') openBook(id);
+  else if (el.dataset.act === 'del') {
+    if (!confirm('¿Eliminar "' + m.title + '" de la biblioteca?')) return;
+    await DB.del('files', id); await DB.del('books', id); localStorage.removeItem('lv.prog.' + id);
+    library = library.filter(b => b.id !== id); saveLibrary(); renderLibrary();
+  } else if (el.dataset.act === 'reparse') {
+    const f = await DB.get('files', id); if (!f) return toast('No se encontró el archivo original');
+    await importFile(f.blob, f.name, id);
+  }
+});
+
+async function importFile(blob, name, existingId) {
+  const type = /\.pdf$/i.test(name) || blob.type === 'application/pdf' ? 'pdf' : /\.epub$/i.test(name) || /epub/.test(blob.type) ? 'epub' : null;
+  if (!type) return toast('Formato no compatible: ' + name);
+  const ov = $('#overlay'); ov.hidden = false; $('#overlay-msg').textContent = 'Procesando ' + name + '…';
+  const prog = f => $('#overlay-bar').style.width = Math.round(f * 100) + '%';
+  prog(0);
+  try {
+    const buf = await blob.arrayBuffer();
+    const book = type === 'pdf' ? await Parsers.parsePdf(buf, prog, name) : await Parsers.parseEpub(buf, prog);
+    if (!book.blocks.length) throw new Error(type === 'pdf' ? 'El PDF no tiene texto (¿es escaneado?)' : 'No se encontró texto');
+    const id = existingId || (Date.now().toString(36) + Math.random().toString(36).slice(2, 6));
+    await DB.put('files', id, { blob, name });
+    await DB.put('books', id, book);
+    const meta = { id, title: book.title, type, lang: book.lang, blocks: book.blocks.length, added: Date.now(), fileName: name };
+    const old = library.find(b => b.id === id);
+    if (old) Object.assign(old, meta, { added: old.added, lastRead: old.lastRead }); else library.push(meta);
+    saveLibrary(); renderLibrary();
+    const counts = book.blocks.reduce((a, b) => (a[b.k] = (a[b.k] || 0) + 1, a), {});
+    toast(`Listo: ${book.chapters.length} capítulos, ${counts.code || 0} bloques de código detectados`, 4000);
+  } catch (e) {
+    console.error(e); toast('Error al procesar ' + name + ': ' + e.message, 6000);
+  } finally { ov.hidden = true; }
+}
+$('#file-input').addEventListener('change', async e => {
+  const files = Array.from(e.target.files); e.target.value = '';
+  if (navigator.storage && navigator.storage.persist) navigator.storage.persist().catch(() => {});
+  for (const f of files) await importFile(f, f.name);
+});
+
+// ---------------- Lector ----------------
+async function openBook(id) {
+  const book = await DB.get('books', id);
+  if (!book) return toast('No se pudo abrir el libro');
+  P.book = book; P.meta = library.find(b => b.id === id);
+  P.units = computeUnits(book.blocks);
+  const pr = progressOf(id); P.bi = Math.min(pr.bi || 0, P.units.length - 1); P.si = pr.si || 0;
+  P.renderedCh = -1;
+  $('#reader-title').textContent = book.title;
+  $('#seek').max = Math.max(0, P.units.length - 1);
+  show('screen-reader'); renderPosition(true); updatePlayBtn(); setupMediaSession();
+  location.hash = 'leer';
+}
+function blockHtml(i) {
+  const b = P.book.blocks[i], u = P.units[i];
+  const cls = ['blk', 'k-' + b.k, 'u-' + u.type];
+  let inner;
+  if (b.k === 'code') inner = `<pre>${esc(b.t)}</pre>`;
+  else if (b.k === 'h') inner = `<h3>${esc(b.t)}</h3>`;
+  else inner = esc(b.t);
+  const badge = u.type === 'notice' ? `<span class="badge">🔊 «${esc(u.text)}»</span>` : u.type === 'skip' && u.rule !== 'vacío' ? `<span class="badge">🔇 Omitido: ${esc(u.rule)}</span>` : '';
+  return `<div class="${cls.join(' ')}" data-i="${i}">${badge}${inner}</div>`;
+}
+function renderPosition(forceScroll) {
+  if (!P.book) return;
+  const c = chapterOf(P.bi), ch = P.book.chapters;
+  if (c !== P.renderedCh) {
+    const end = c + 1 < ch.length ? ch[c + 1].b : P.units.length;
+    let html = '';
+    for (let i = ch[c].b; i < end; i++) html += blockHtml(i);
+    $('#text').innerHTML = html; P.renderedCh = c;
+    $('#chapter-name').textContent = ch[c].title;
+    if ('mediaSession' in navigator && navigator.mediaSession.metadata) navigator.mediaSession.metadata.title = ch[c].title;
+    forceScroll = true;
+  }
+  const prev = $('#text .cur');
+  if (prev && +prev.dataset.i !== P.bi) { prev.classList.remove('cur'); prev.innerHTML = blockHtml(+prev.dataset.i).replace(/^<div[^>]*>|<\/div>$/g, ''); }
+  const el = $(`#text [data-i="${P.bi}"]`);
+  if (el) {
+    el.classList.add('cur');
+    const u = P.units[P.bi];
+    if (u.type === 'say' && P.book.blocks[P.bi].k !== 'code') {
+      const ss = sentencesOf(P.bi);
+      const inner = ss.map((s, j) => `<span class="s${j === P.si ? ' on' : ''}" data-s="${j}">${esc(s)}</span>`).join(' ');
+      el.innerHTML = P.book.blocks[P.bi].k === 'h' ? `<h3>${inner}</h3>` : inner;
+    }
+    if (settings.follow || forceScroll) {
+      const r = el.getBoundingClientRect();
+      if (forceScroll || r.top < 80 || r.bottom > innerHeight - 200) el.scrollIntoView({ block: 'center', behavior: forceScroll ? 'auto' : 'smooth' });
+    }
+  }
+  $('#seek').value = P.bi;
+  const pct = Math.round(100 * P.bi / Math.max(1, P.units.length - 1));
+  $('#pos').textContent = `${pct}% · cap. ${c + 1}/${ch.length}`;
+}
+function updatePlayBtn() {
+  $('#btn-play').textContent = P.playing ? '⏸' : '▶';
+  if ('mediaSession' in navigator) navigator.mediaSession.playbackState = P.playing ? 'playing' : 'paused';
+}
+$('#text').addEventListener('click', e => {
+  const el = e.target.closest('.blk'); if (!el) return;
+  const sp = e.target.closest('.s');
+  jump(+el.dataset.i, sp && +el.dataset.i === P.bi ? +sp.dataset.s : 0);
+});
+$('#btn-play').onclick = () => P.playing ? pause() : play();
+$('#btn-ps').onclick = nav.prevSentence; $('#btn-ns').onclick = nav.nextSentence;
+$('#btn-pp').onclick = nav.prevPara; $('#btn-np').onclick = nav.nextPara;
+$('#btn-pc').onclick = nav.prevChapter; $('#btn-nc').onclick = nav.nextChapter;
+$('#seek').addEventListener('input', e => { const i = +e.target.value; $('#pos').textContent = Math.round(100 * i / Math.max(1, P.units.length - 1)) + '% (suelta para saltar)'; });
+$('#seek').addEventListener('change', e => jump(+e.target.value));
+$('#btn-back').onclick = () => { history.back(); };
+$('#btn-toc').onclick = () => {
+  const c = chapterOf(P.bi);
+  $('#toc-list').innerHTML = P.book.chapters.map((ch, i) => `<li class="${i === c ? 'on' : ''}" data-b="${ch.b}">${esc(ch.title)}</li>`).join('');
+  $('#toc').hidden = false;
+  const on = $('#toc-list .on'); if (on) on.scrollIntoView({ block: 'center' });
+};
+$('#toc-list').addEventListener('click', e => { const li = e.target.closest('li'); if (!li) return; $('#toc').hidden = true; jump(+li.dataset.b); });
+$('#toc-close').onclick = () => $('#toc').hidden = true;
+$('#rate').addEventListener('input', e => { $('#rate-val').textContent = (+e.target.value).toFixed(1) + '×'; });
+$('#rate').addEventListener('change', e => setRate(+e.target.value));
+function setSleep(min, chapter) {
+  P.sleepAt = min ? Date.now() + min * 60000 : 0;
+  P.sleepChapter = chapter ? chapterOf(P.bi) : -1;
+  updateSleepLabel();
+}
+function updateSleepLabel() {
+  const b = $('#btn-sleep');
+  if (P.sleepAt) { const m = Math.max(0, Math.ceil((P.sleepAt - Date.now()) / 60000)); b.textContent = '⏲ ' + m + ' min'; b.classList.add('on'); }
+  else if (P.sleepChapter >= 0) { b.textContent = '⏲ fin cap.'; b.classList.add('on'); }
+  else { b.textContent = '⏲ Pausa'; b.classList.remove('on'); }
+}
+setInterval(() => {
+  updateSleepLabel();
+  // si el temporizador vence en mitad de una frase larga, pausa igual
+  if (P.sleepAt && Date.now() >= P.sleepAt && P.playing) { setSleep(0); pause(); toast('Temporizador: lectura pausada'); }
+}, 15000);
+$('#btn-sleep').onclick = () => { $('#sleep').hidden = false; };
+$('#sleep-close').onclick = () => { $('#sleep').hidden = true; };
+$('#sleep').addEventListener('click', e => {
+  const b = e.target.closest('[data-min]'); if (!b) return;
+  const v = b.dataset.min;
+  if (v === 'custom') { const m = parseInt($('#sleep-custom').value, 10); if (!(m > 0)) return toast('Escribe los minutos'); setSleep(m); toast(`Se pausará en ${m} minutos`); }
+  else if (v === 'chapter') { setSleep(0, true); toast('Se pausará al terminar este capítulo'); }
+  else if (v === '0') { setSleep(0); toast('Temporizador desactivado'); }
+  else { setSleep(+v); toast(`Se pausará en ${v} minutos`); }
+  $('#sleep').hidden = true;
+});
+function setRate(r) {
+  settings.rate = Math.round(Math.max(0.5, Math.min(3, r)) * 10) / 10; saveSettings();
+  $('#rate').value = settings.rate; $('#rate-val').textContent = settings.rate.toFixed(1) + '×';
+  if (P.playing) jump(P.bi, P.si);
+}
+$('#rate-down').onclick = () => setRate(settings.rate - 0.1);
+$('#rate-up').onclick = () => setRate(settings.rate + 0.1);
+
+function highlightWord(ci, len) {
+  const span = $('#text .s.on'); if (!span || ci == null) return;
+  const t = span.dataset.t || (span.dataset.t = span.textContent);
+  if (!len) { const m = /^[^\s]+/.exec(t.slice(ci)); len = m ? m[0].length : 0; }
+  if (!len) return;
+  span.innerHTML = esc(t.slice(0, ci)) + '<mark class="w">' + esc(t.slice(ci, ci + len)) + '</mark>' + esc(t.slice(ci + len));
+  if (settings.follow) { const w = span.querySelector('.w'), r = w.getBoundingClientRect(); if (r.top < 80 || r.bottom > innerHeight - 200) w.scrollIntoView({ block: 'center', behavior: 'smooth' }); }
+}
+
+// ---------------- Ajustes ----------------
+function voiceOptions(lang, selected) {
+  const k = langKey(lang);
+  const list = voices.filter(v => langKey(v.lang) === k);
+  const others = voices.filter(v => langKey(v.lang) !== k);
+  const opt = v => `<option value="${esc(v.voiceURI)}" ${v.voiceURI === selected ? 'selected' : ''}>${esc(v.name)} (${esc(v.lang)})${v.localService ? '' : ' ☁'}</option>`;
+  return `<option value="">Automática</option>${list.map(opt).join('')}${others.length ? '<optgroup label="Otros idiomas">' + others.map(opt).join('') + '</optgroup>' : ''}`;
+}
+function renderSettings() {
+  const langs = [...new Set(['en', 'es', ...library.map(b => langKey(b.lang))])];
+  const names = { en: 'inglés', es: 'español', fr: 'francés', pt: 'portugués', de: 'alemán', it: 'italiano' };
+  $('#voices').innerHTML = (voices.length ? '' : '<p class="warn">El navegador no informa voces todavía. Si sigue vacío, instala o activa un motor de texto a voz en Ajustes del teléfono → Accesibilidad → Texto a voz, o prueba otro navegador.</p>') +
+    langs.map(l => `<label>Voz para libros en ${names[l] || l}<div class="row"><select data-lang="${l}">${voiceOptions(l, settings.voices[l])}</select><button data-test="${l}">Probar</button></div></label>`).join('') +
+    `<label>Voz para los avisos (ej. "Ver fragmento de código")<div class="row"><select id="notice-voice">${voiceOptions(settings.noticeLang, settings.noticeVoice)}</select><button data-test="notice">Probar</button></div></label>`;
+  $('#set-rate').value = settings.rate; $('#set-pitch').value = settings.pitch;
+  $('#set-rate-v').textContent = settings.rate.toFixed(1) + '×'; $('#set-pitch-v').textContent = settings.pitch.toFixed(1);
+  $('#set-keep').checked = settings.keepAlive; $('#set-wake').checked = settings.wakeLock; $('#set-follow').checked = settings.follow;
+  renderRules();
+  $('#diag').textContent = `Voces disponibles: ${voices.length} · Síntesis de voz: ${'speechSynthesis' in window ? 'sí' : 'NO'} · Navegador: ${navigator.userAgent}`;
+}
+$('#voices').addEventListener('change', e => {
+  const s = e.target; if (s.tagName !== 'SELECT') return;
+  if (s.id === 'notice-voice') { settings.noticeVoice = s.value; const v = voices.find(v => v.voiceURI === s.value); if (v) settings.noticeLang = langKey(v.lang); }
+  else settings.voices[s.dataset.lang] = s.value;
+  saveSettings();
+});
+$('#voices').addEventListener('click', e => {
+  const b = e.target.closest('[data-test]'); if (!b) return;
+  const l = b.dataset.test; speechSynthesis.cancel();
+  const v = l === 'notice' ? pickVoice(settings.noticeLang, settings.noticeVoice) : pickVoice(l, settings.voices[l]);
+  const samples = { es: 'Hola Oscar, así suena esta voz. Ver fragmento de código en libro.', en: 'Hello! This is how this voice sounds when reading your books.' };
+  const ut = new SpeechSynthesisUtterance(l === 'notice' ? samples.es : samples[l] || samples.en);
+  if (v) { ut.voice = v; ut.lang = v.lang; } ut.rate = settings.rate; ut.pitch = settings.pitch;
+  speechSynthesis.speak(ut);
+});
+$('#set-rate').oninput = e => { settings.rate = +e.target.value; $('#set-rate-v').textContent = settings.rate.toFixed(1) + '×'; saveSettings(); };
+$('#set-pitch').oninput = e => { settings.pitch = +e.target.value; $('#set-pitch-v').textContent = settings.pitch.toFixed(1); saveSettings(); };
+$('#set-keep').onchange = e => { settings.keepAlive = e.target.checked; saveSettings(); };
+$('#set-wake').onchange = e => { settings.wakeLock = e.target.checked; saveSettings(); };
+$('#set-follow').onchange = e => { settings.follow = e.target.checked; saveSettings(); };
+
+const TYPE_LABEL = { kind: 'Tipo de bloque', marker: 'Marca en el EPUB contiene', regex: 'Texto que coincide con (expresión regular)' };
+function renderRules() {
+  $('#rules').innerHTML = settings.rules.map((r, i) => `<div class="rule" data-i="${i}">
+    <div class="row"><input type="checkbox" data-f="on" ${r.on ? 'checked' : ''}><input data-f="name" value="${esc(r.name)}" class="grow"><button data-del title="Eliminar regla">✕</button></div>
+    <div class="row"><select data-f="type">${Object.entries(TYPE_LABEL).map(([k, v]) => `<option value="${k}" ${r.type === k ? 'selected' : ''}>${v}</option>`).join('')}</select>
+    ${r.type === 'kind' ? `<select data-f="value">${[['code', 'Código'], ['table', 'Tabla'], ['hdr', 'Encabezado/pie de página (PDF)'], ['h', 'Título']].map(([k, v]) => `<option value="${k}" ${r.value === k ? 'selected' : ''}>${v}</option>`).join('')}</select>` : `<input data-f="value" class="grow" value="${esc(r.value)}" placeholder="${r.type === 'marker' ? 'ej. data-type=note' : 'ej. Figura \\d+'}">`}</div>
+    <div class="row"><select data-f="action">
+      <option value="notice" ${r.action === 'notice' ? 'selected' : ''}>Reemplazar todo el bloque por un aviso</option>
+      <option value="skip" ${r.action === 'skip' ? 'selected' : ''}>Omitir en silencio</option>
+      ${r.type === 'regex' ? `<option value="replace" ${r.action === 'replace' ? 'selected' : ''}>Cambiar sólo el texto que coincide</option>` : ''}
+    </select>${r.action !== 'skip' ? `<input data-f="text" class="grow" value="${esc(r.text || '')}" placeholder="${r.action === 'replace' ? '(vacío = quitar)' : 'Texto del aviso'}">` : ''}</div></div>`).join('');
+}
+$('#rules').addEventListener('change', e => {
+  const box = e.target.closest('.rule'); if (!box) return;
+  const r = settings.rules[+box.dataset.i], f = e.target.dataset.f;
+  r[f] = e.target.type === 'checkbox' ? e.target.checked : e.target.value;
+  if (f === 'type') { r.value = r.type === 'kind' ? 'code' : ''; if (r.type !== 'regex' && r.action === 'replace') r.action = 'notice'; }
+  if (r.type === 'regex' && f === 'value') { try { new RegExp(r.value); } catch (err) { toast('Expresión regular no válida'); } }
+  saveSettings(); if (f === 'type' || f === 'action') renderRules();
+});
+$('#rules').addEventListener('click', e => {
+  if (!e.target.matches('[data-del]')) return;
+  settings.rules.splice(+e.target.closest('.rule').dataset.i, 1); saveSettings(); renderRules();
+});
+$('#rule-add').onclick = () => { settings.rules.push({ id: 'r' + Date.now(), on: true, name: 'Nueva regla', type: 'regex', value: '', action: 'notice', text: 'Ver en libro' }); saveSettings(); renderRules(); };
+$('#rule-reset').onclick = () => { if (confirm('¿Restaurar las reglas por defecto?')) { settings.rules = JSON.parse(JSON.stringify(DEFAULT_RULES)); saveSettings(); renderRules(); } };
+
+// ---------------- Navegación entre pantallas ----------------
+$('#btn-settings').onclick = () => { location.hash = 'ajustes'; };
+$('#btn-settings2').onclick = () => { location.hash = 'ajustes'; };
+function route() {
+  const h = location.hash.slice(1);
+  if (h === 'ajustes') { renderSettings(); show('screen-settings'); }
+  else if (h === 'leer' && P.book) {
+    // al volver de ajustes, aplicar cambios de reglas
+    const units = computeUnits(P.book.blocks);
+    if (JSON.stringify(units.map(u => u.type + (u.text || ''))) !== JSON.stringify(P.units.map(u => u.type + (u.text || '')))) { P.units = units; P.renderedCh = -1; }
+    show('screen-reader'); renderPosition(true);
+  } else {
+    if (P.playing) pause();
+    P.book = null; renderLibrary(); show('screen-library');
+  }
+}
+window.addEventListener('hashchange', route);
+$('#btn-settings-back').onclick = () => history.back();
+document.addEventListener('visibilitychange', () => { if (document.hidden) { saveProgress(); saveLibrary(); } });
+window.addEventListener('pagehide', () => { saveProgress(); saveLibrary(); });
+
+$('#rate').value = settings.rate; $('#rate-val').textContent = settings.rate.toFixed(1) + '×';
+updateSleepLabel();
+if (location.hash) history.replaceState(null, '', location.pathname);
+route();
+if ('serviceWorker' in navigator && location.protocol === 'https:') navigator.serviceWorker.register('sw.js').catch(() => {});
