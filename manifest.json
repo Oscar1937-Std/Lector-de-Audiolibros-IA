@@ -1,6 +1,6 @@
 {
-  "name": "Lector en voz",
-  "short_name": "Lector",
+  "name": "Lector personalizado",
+  "short_name": "Lector personalizado",
   "description": "Escucha tus libros PDF y EPUB, con reglas para omitir código.",
   "start_url": "./",
   "scope": "./",

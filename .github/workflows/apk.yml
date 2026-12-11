@@ -39,7 +39,7 @@ jobs:
         uses: softprops/action-gh-release@v2
         with:
           tag_name: apk-${{ github.run_number }}
-          name: Lector en voz APK ${{ github.run_number }}
+          name: Lector personalizado APK ${{ github.run_number }}
           make_latest: true
           body: |
             Descarga `lector-en-voz.apk` e instálala en el teléfono.

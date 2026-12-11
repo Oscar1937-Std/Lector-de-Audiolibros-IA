@@ -464,7 +464,7 @@ const nav = {
 function setupMediaSession() {
   if (!('mediaSession' in navigator)) return;
   const ms = navigator.mediaSession;
-  ms.metadata = new MediaMetadata({ title: P.book.chapters[chapterOf(P.bi)].title, artist: P.meta.title, album: 'Lector en voz' });
+  ms.metadata = new MediaMetadata({ title: P.book.chapters[chapterOf(P.bi)].title, artist: P.meta.title, album: 'Lector personalizado' });
   const h = (a, f) => { try { ms.setActionHandler(a, f); } catch (e) {} };
   h('play', play); h('pause', pause); h('stop', pause);
   h('nexttrack', nav.nextPara); h('previoustrack', nav.prevPara);

@@ -459,14 +459,14 @@ public class TtsService extends Service {
     private Notification buildNotification() {
         NotificationManager nm = (NotificationManager) getSystemService(NOTIFICATION_SERVICE);
         if (Build.VERSION.SDK_INT >= 26 && nm.getNotificationChannel(CHANNEL) == null) {
-            NotificationChannel ch = new NotificationChannel(CHANNEL, "Lectura en voz", NotificationManager.IMPORTANCE_LOW);
+            NotificationChannel ch = new NotificationChannel(CHANNEL, "Lectura", NotificationManager.IMPORTANCE_LOW);
             ch.setShowBadge(false);
             nm.createNotificationChannel(ch);
         }
         PendingIntent open = PendingIntent.getActivity(this, 0, new Intent(this, MainActivity.class), piFlags());
         Notification.Builder b = Build.VERSION.SDK_INT >= 26 ? new Notification.Builder(this, CHANNEL) : new Notification.Builder(this);
         b.setSmallIcon(playing ? android.R.drawable.ic_media_play : android.R.drawable.ic_media_pause)
-                .setContentTitle(chapterTitle().isEmpty() ? "Lector en voz" : chapterTitle())
+                .setContentTitle(chapterTitle().isEmpty() ? "Lector personalizado" : chapterTitle())
                 .setContentText(bookTitle.isEmpty() ? (playing ? "Leyendo…" : "En pausa") : bookTitle)
                 .setContentIntent(open)
                 .setVisibility(Notification.VISIBILITY_PUBLIC)
