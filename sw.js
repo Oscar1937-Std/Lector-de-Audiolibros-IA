@@ -1,4 +1,4 @@
-const CACHE = 'lector-v0.6.2';
+const CACHE = 'lector-v0.7.0';
 const FILES = ['./', 'index.html', 'style.css', 'app.js', 'parsers.js', 'manifest.json', 'icon-192.png', 'icon-512.png',
   'tts-worker.js', 'lib/jszip.min.js', 'lib/ort/ort.wasm.min.js', 'lib/piper/piper_phonemize.js', 'lib/pdf.min.mjs', 'lib/pdf.worker.min.mjs'];
 self.addEventListener('install', e => { e.waitUntil(caches.open(CACHE).then(c => c.addAll(FILES)).then(() => self.skipWaiting())); });

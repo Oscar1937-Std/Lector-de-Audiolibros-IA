@@ -47,6 +47,7 @@ public class TtsService extends Service {
         void onRange(String key, int start, int end);
         void onStopped(String reason);
         void onState(boolean playing);
+        void onHold(String key);
     }
 
     static final String ACTION_PLAY = "lector.PLAY";
@@ -89,7 +90,7 @@ public class TtsService extends Service {
         else if (change == AudioManager.AUDIOFOCUS_GAIN && resumeOnFocus) { resumeOnFocus = false; resumeReading(); }
     });
 
-    private static class Item { String key, text, lang, voice; int ch; }
+    private static class Item { String key, text, lang, voice; int ch; boolean pause; }
     private final List<Item> items = new ArrayList<>();
     private int idx, errors;
     private String bookId = "";
@@ -271,6 +272,9 @@ public class TtsService extends Service {
     }
     void resumeReading() {
         if (!active || playing || items.isEmpty()) return;
+        // modo estudio: al continuar se salta el bloque (código, tabla…) en el que se pausó
+        if (idx < items.size() && items.get(idx).pause) idx++;
+        if (idx >= items.size()) { finish("end"); return; }
         requestFocus();
         playing = true; errors = 0;
         wake.acquire(12 * 60 * 60 * 1000L);
@@ -369,7 +373,7 @@ public class TtsService extends Service {
                 JSONObject it = arr.getJSONObject(i);
                 Item x = new Item();
                 x.key = it.getString("k"); x.text = it.getString("t");
-                x.lang = it.optString("l", "en"); x.voice = it.optString("v", ""); x.ch = it.optInt("c", 0);
+                x.lang = it.optString("l", "en"); x.voice = it.optString("v", ""); x.ch = it.optInt("c", 0); x.pause = it.optBoolean("p", false);
                 items.add(x);
             }
             idx = 0;
@@ -386,6 +390,12 @@ public class TtsService extends Service {
         if (sleepAt > 0 && System.currentTimeMillis() >= sleepAt) { finish("sleep"); return; }
         Item it = items.get(idx);
         if (stopChapter >= 0 && it.ch != stopChapter) { finish("chapter"); return; }
+        if (it.pause) {
+            getSharedPreferences(PREFS, MODE_PRIVATE).edit().putString("pos_" + bookId, it.key).apply();
+            pauseReading();
+            Listener l = listener; if (l != null) l.onHold(it.key);
+            return;
+        }
         String vk = it.lang + "|" + it.voice;
         if (!vk.equals(lastVoiceSet)) { applyVoice(tts, it.lang, it.voice); lastVoiceSet = vk; }
         tts.setSpeechRate(rate);

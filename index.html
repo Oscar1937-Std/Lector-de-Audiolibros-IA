@@ -56,6 +56,11 @@
 <section id="screen-settings" class="screen" hidden>
   <header><button id="btn-settings-back" class="icon">‹</button><h1>Ajustes</h1></header>
   <main class="settings">
+    <h2>Modo</h2>
+    <label>Modo de lectura<select id="set-mode" class="full">
+      <option value="audiolibro">Modo audiolibro: dice el aviso (p. ej. «See code snippet in book») y sigue</option>
+      <option value="estudio">Modo estudio: se pausa en código, tablas, etc. hasta que pulses continuar</option>
+    </select></label>
     <h2>Voz</h2>
     <div id="engine"></div>
     <div id="voices"></div>
@@ -72,7 +77,7 @@
     <h2>Diagnóstico</h2>
     <p id="diag-ia" class="hint"></p>
     <p id="diag" class="hint"></p>
-    <p class="hint">Versión 0.6 · Los libros se guardan sólo en este teléfono.</p>
+    <p class="hint">Versión 0.7 · Los libros se guardan sólo en este teléfono.</p>
   </main>
 </section>
 

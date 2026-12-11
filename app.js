@@ -36,7 +36,7 @@ const DEFAULT_RULES = [
 ];
 const NATIVE = !!window.AndroidTTS; // dentro de la app Android (APK)
 const settings = Object.assign({
-  engine: NATIVE ? 'nativo' : 'ia', nativeVoices: { en: '', es: '' }, iaVoices: { en: 'en_US-lessac-medium', es: 'es_MX-claude-high' }, rate: 1, pitch: 1, voices: {}, noticeVoice: '', noticeLang: 'es', keepAlive: true, wakeLock: false, follow: true,
+  mode: 'audiolibro', engine: NATIVE ? 'nativo' : 'ia', nativeVoices: { en: '', es: '' }, iaVoices: { en: 'en_US-lessac-medium', es: 'es_MX-claude-high' }, rate: 1, pitch: 1, voices: {}, noticeVoice: '', noticeLang: 'es', keepAlive: true, wakeLock: false, follow: true,
   rules: DEFAULT_RULES,
 }, LS.get('settings', {}));
 const saveSettings = () => LS.set('settings', settings);
@@ -189,10 +189,17 @@ function speak() {
   P.sysQ = { id, next: start, pending: 0, utters: [] };
   setTimeout(() => sysEnqueue(id, 30), 30);
 }
+const studyMode = () => settings.mode === 'estudio';
+function studyHold(bi) {
+  // modo estudio: se detiene en el bloque de código/tabla y espera a que el usuario continúe
+  P.bi = bi; P.si = 0; pause(); saveProgress(); renderPosition(true);
+  toast('Modo estudio: revisa el bloque en el libro y pulsa ▶ para continuar', 5000);
+}
 function sysEnqueue(id, n) {
   const q = P.sysQ; if (!q || q.id !== id || P.uid !== id) return;
   for (let k = 0; k < n && q.next; k++) {
     const pos = q.next, u = P.units[pos.bi], notice = u.type === 'notice';
+    if (notice && studyMode()) { q.hold = pos; break; }
     const ut = new SpeechSynthesisUtterance(sentencesOf(pos.bi)[pos.si]);
     const v = pickVoice(P.book.lang, settings.voices[langKey(P.book.lang)]);
     if (v) { ut.voice = v; ut.lang = v.lang; } else ut.lang = P.book.lang;
@@ -208,7 +215,8 @@ function sysEnqueue(id, n) {
     ut.onend = () => {
       if (id !== P.uid) return;
       q.pending--;
-      if (q.pending < 12 && q.next) sysEnqueue(id, 20);
+      if (q.pending < 12 && q.next && !q.hold) sysEnqueue(id, 20);
+      if (q.pending <= 0 && q.hold) { studyHold(q.hold.bi); return; }
       if (q.pending <= 0 && !q.next) { pause(); toast('Fin del libro'); }
     };
     ut.onerror = e => {
@@ -309,6 +317,7 @@ async function iaSpeak() {
   P.bi = pos.bi; P.si = pos.si;
   if (P.sleepChapter >= 0 && chapterOf(P.bi) !== P.sleepChapter) { setSleep(0); pause(); toast('Fin del capítulo: lectura pausada'); return; }
   saveProgress(); renderPosition();
+  if (studyMode() && P.units[pos.bi].type === 'notice') { studyHold(pos.bi); return; }
   const it = iaItem(pos), id = ++P.uid;
   iaPump();
   if (!IA.cache.has(it.key)) {
@@ -367,7 +376,9 @@ function nativeSpeak(startPaused) {
       while (si < ss.length && (text.length + ss[si].length < 3000 || si === first)) { offs.push(text.length); text += (text ? ' ' : '') + ss[si]; if (offs.length > 1) offs[offs.length - 1] += 1; si++; }
       const key = bi + ':' + first;
       P.nativeMap.set(key, { bi, first, offs });
-      items.push({ k: key, t: text, l: lang, v: voice, c: chapterOf(bi) });
+      const item = { k: key, t: text, l: lang, v: voice, c: chapterOf(bi) };
+      if (studyMode() && P.units[bi].type === 'notice') item.p = true;
+      items.push(item);
       chars += text.length;
     }
     pos = posAfter(bi, ss.length - 1);
@@ -392,6 +403,7 @@ window.__native = {
     if (si !== P.si) { P.si = si; saveProgress(); renderPosition(); }
     highlightWord(start - m.offs[k], end - start);
   },
+  onHold(key) { const bi = +key.split(':')[0]; P.bi = bi; P.si = 0; P.playing = false; updatePlayBtn(); saveProgress(); renderPosition(true); toast('Modo estudio: revisa el bloque en el libro y pulsa ▶ (o el botón de tus audífonos) para continuar', 5000); },
   onState(playing) { if (settings.engine === 'nativo') { P.playing = playing; updatePlayBtn(); if (!playing) saveLibrary(); } },
   onStop(reason) {
     P.playing = false; updatePlayBtn(); saveLibrary();
@@ -413,6 +425,9 @@ function loadNativeVoices() { if (NATIVE) { try { nativeVoices = JSON.parse(Andr
 
 function play() {
   if (settings.engine === 'sistema' && !('speechSynthesis' in window)) { toast('Este navegador no tiene voces del sistema: usa la Voz IA en Ajustes'); return; }
+  // modo estudio: si estamos detenidos en un bloque de código/tabla, continuar después de él
+  if (studyMode() && P.book && P.units[P.bi] && P.units[P.bi].type === 'notice') { const n = posAfter(P.bi, 0); if (n) { P.bi = n.bi; P.si = n.si; } }
+  clearTimeout(P.nativeT);
   P.playing = true; P.errors = 0; P.uid++;
   if ('speechSynthesis' in window) speechSynthesis.cancel();
   if (settings.engine !== 'nativo') keepAlive.start();
@@ -759,6 +774,7 @@ function renderSettings() {
 ''; // los avisos usan la voz del libro
   $('#set-rate').value = settings.rate; $('#set-pitch').value = settings.pitch;
   $('#set-rate-v').textContent = settings.rate.toFixed(1) + '×'; $('#set-pitch-v').textContent = settings.pitch.toFixed(1);
+  $('#set-mode').value = settings.mode || 'audiolibro';
   $('#set-keep').checked = settings.keepAlive; $('#set-wake').checked = settings.wakeLock; $('#set-follow').checked = settings.follow;
   renderRules();
   $('#diag-ia').textContent = iaSpeedInfo() + (window.crossOriginIsolated ? '' : ' (Modo de varios núcleos no activo: recarga la app una vez.)');
@@ -815,6 +831,7 @@ $('#set-rate').oninput = e => { settings.rate = +e.target.value; $('#set-rate-v'
 $('#set-pitch').oninput = e => { settings.pitch = +e.target.value; $('#set-pitch-v').textContent = settings.pitch.toFixed(1); saveSettings(); };
 $('#set-keep').onchange = e => { settings.keepAlive = e.target.checked; saveSettings(); };
 $('#set-wake').onchange = e => { settings.wakeLock = e.target.checked; saveSettings(); };
+$('#set-mode').onchange = e => { settings.mode = e.target.value; saveSettings(); if (P.playing) jump(P.bi, P.si); };
 $('#set-follow').onchange = e => { settings.follow = e.target.checked; saveSettings(); };
 
 const TYPE_LABEL = { kind: 'Tipo de bloque', marker: 'Marca en el EPUB contiene', regex: 'Texto que coincide con (expresión regular)' };

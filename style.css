@@ -89,3 +89,5 @@ mark.w{background:#f59e0b;color:#000;border-radius:3px;padding:0 .05em}
 #status,#folders{flex-wrap:nowrap;overflow-x:auto;scrollbar-width:none;padding-bottom:2px}
 #status::-webkit-scrollbar,#folders::-webkit-scrollbar{display:none}
 #status .chip,#folders .chip{flex:0 0 auto;white-space:nowrap}
+
+select.full{width:100%;font:inherit;color:inherit;background:var(--card);border:1px solid var(--line);border-radius:8px;padding:.4em}

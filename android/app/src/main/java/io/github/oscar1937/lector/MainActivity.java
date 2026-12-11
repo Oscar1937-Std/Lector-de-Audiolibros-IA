@@ -150,6 +150,7 @@ public class MainActivity extends Activity implements TtsService.Listener {
     @Override public void onItemStart(String key) { js("window.__native&&__native.onStart(" + q(key) + ")"); }
     @Override public void onRange(String key, int start, int end) { js("window.__native&&__native.onRange(" + q(key) + "," + start + "," + end + ")"); }
     @Override public void onStopped(String reason) { js("window.__native&&__native.onStop(" + q(reason) + ")"); }
+    @Override public void onHold(String key) { js("window.__native&&__native.onHold&&__native.onHold(" + q(key) + ")"); }
     @Override public void onState(boolean playing) { js("window.__native&&__native.onState&&__native.onState(" + playing + ")"); }
     static String q(String s) { return org.json.JSONObject.quote(s == null ? "" : s); }
 
