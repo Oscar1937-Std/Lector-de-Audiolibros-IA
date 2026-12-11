@@ -9,7 +9,7 @@ const Parsers = (() => {
   // ---------------- EPUB ----------------
   const BLOCK_TAGS = new Set(['p','div','li','dt','dd','blockquote','figure','figcaption','section','article','aside',
     'header','footer','ul','ol','dl','table','pre','h1','h2','h3','h4','h5','h6','caption','nav','main','body','hr','address','details','summary']);
-  const SKIP_TAGS = new Set(['script','style','head','svg','math','img','video','audio','object','iframe','noscript','template']);
+  const SKIP_TAGS = new Set(['script','style','head','svg','img','video','audio','object','iframe','noscript','template']);
 
   function resolvePath(base, rel) {
     const u = new URL(rel, 'http://x/' + base);
@@ -54,6 +54,7 @@ const Parsers = (() => {
         const ln = c.localName.toLowerCase();
         if (SKIP_TAGS.has(ln)) { if (ln === 'img' && c.getAttribute('alt') && false) out.push(c.getAttribute('alt')); continue; }
         if (ln === 'br') { out.push(' '); continue; }
+        if (ln === 'math') { out.push(' ' + mathSpoken(c) + ' '); continue; }
         if (isNoteRef(c)) continue;
         if (BLOCK_TAGS.has(ln)) out.push(' ');
         textOf(c, out);
@@ -63,11 +64,18 @@ const Parsers = (() => {
     return out;
   }
   const textOfEl = el => norm(textOf(el, []).join(''));
+  // Fórmulas MathML: las cortas se leen con su texto alternativo; las largas se remiten al libro
+  function mathSpoken(m) {
+    let alt = norm(m.getAttribute('alttext') || '');
+    alt = norm(alt.replace(/\b(bold|upper|italic|normal)\s+/gi, '').replace(/\bSubscript\b/g, 'sub').replace(/\bSuperscript\b/g, 'to the').replace(/\bBaseline\b/g, ''));
+    if (alt && alt.length <= 45 && !/Start|End|Underscript|Overscript|Modifying|With|overTilde|overbar/.test(alt)) return alt;
+    return 'see formula in book';
+  }
 
   function hasBlockDesc(el) {
     for (let c = el.firstElementChild; c; c = c.nextElementSibling) {
       const ln = c.localName.toLowerCase();
-      if (BLOCK_TAGS.has(ln)) return true;
+      if (BLOCK_TAGS.has(ln) || (ln === 'math' && c.getAttribute('display') === 'block')) return true;
       if (!SKIP_TAGS.has(ln) && c.firstElementChild && hasBlockDesc(c)) return true;
     }
     return false;
@@ -78,6 +86,10 @@ const Parsers = (() => {
     if (SKIP_TAGS.has(ln)) return;
     const push = (k, t, sigEl) => { if (t) blocks.push({ k, t, s: sigOf(sigEl || el), c: chapterIdx }); };
     if (ln === 'pre') { push('code', el.textContent.replace(/\s+$/,'')); return; }
+    if (el.getAttribute('data-type') === 'equation' || (ln === 'math' && el.getAttribute('display') === 'block')) {
+      const alts = Array.from(ln === 'math' ? [el] : el.getElementsByTagNameNS('*', 'math')).map(m => m.getAttribute('alttext') || '').filter(Boolean);
+      push('math', norm(alts.join(' ; ')) || 'equation'); return;
+    }
     if (ln === 'table') { push('table', textOfEl(el)); return; }
     if (/^h[1-6]$/.test(ln)) { push('h', textOfEl(el)); return; }
     if (!hasBlockDesc(el)) { push('p', textOfEl(el)); return; }
@@ -91,6 +103,7 @@ const Parsers = (() => {
       if (SKIP_TAGS.has(cl)) continue;
       if (BLOCK_TAGS.has(cl) || hasBlockDesc(c)) { flush(); walk(c, blocks, chapterIdx); }
       else if (cl === 'br') run.push(' ');
+      else if (cl === 'math') { if (c.getAttribute('display') === 'block') { flush(); walk(c, blocks, chapterIdx); } else run.push(' ' + mathSpoken(c) + ' '); }
       else if (!isNoteRef(c)) run.push(textOf(c, []).join(''));
     }
     flush();

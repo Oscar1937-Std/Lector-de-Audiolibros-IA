@@ -29,9 +29,11 @@ const LS = {
 const DEFAULT_RULES = [
   { id: 'code', on: true, name: 'Bloques de código', type: 'kind', value: 'code', action: 'notice', text: 'See code snippet in book' },
   { id: 'table', on: true, name: 'Tablas', type: 'kind', value: 'table', action: 'notice', text: 'See table in book' },
+  { id: 'math', on: true, name: 'Ecuaciones', type: 'kind', value: 'math', action: 'notice', text: 'See equation in book' },
   { id: 'hdr', on: true, name: 'Encabezados y números de página (PDF)', type: 'kind', value: 'hdr', action: 'skip', text: '' },
   { id: 'index', on: true, name: 'Índice alfabético del final (EPUB)', type: 'marker', value: 'data-type=index', action: 'skip', text: '' },
   { id: 'url', on: true, name: 'Quitar direcciones web', type: 'regex', value: 'https?://\\S+', action: 'replace', text: '' },
+  { id: 'footnotes', on: false, name: 'Notas al pie (EPUB)', type: 'marker', value: 'data-type=footnote', action: 'skip', text: '' },
   { id: 'notes', on: false, name: 'Recuadros de nota/consejo (EPUB)', type: 'marker', value: 'data-type=note', action: 'notice', text: 'See note in book' },
 ];
 const NATIVE = !!window.AndroidTTS; // dentro de la app Android (APK)
@@ -42,7 +44,10 @@ const settings = Object.assign({
 const saveSettings = () => LS.set('settings', settings);
 // los avisos se leen con la voz del libro (inglés): se traducen los textos por defecto anteriores
 { const tr = { 'Ver fragmento de código en libro': 'See code snippet in book', 'Ver tabla en libro': 'See table in book', 'Ver nota en libro': 'See note in book' };
-  let ch = false; for (const r of settings.rules) if (tr[r.text]) { r.text = tr[r.text]; ch = true; } if (ch) saveSettings(); }
+  let ch = false; for (const r of settings.rules) if (tr[r.text]) { r.text = tr[r.text]; ch = true; }
+  // reglas nuevas que no existían cuando se guardaron los ajustes
+  for (const [i, d] of DEFAULT_RULES.entries()) if ((d.id === 'math' || d.id === 'footnotes') && !settings.rules.some(r => r.id === d.id)) { settings.rules.splice(Math.min(i, settings.rules.length), 0, JSON.parse(JSON.stringify(d))); ch = true; }
+  if (ch) saveSettings(); }
 let library = LS.get('library', []);
 const saveLibrary = () => LS.set('library', library);
 const progressOf = id => LS.get('prog.' + id, { bi: 0, si: 0 });
@@ -839,7 +844,7 @@ function renderRules() {
   $('#rules').innerHTML = settings.rules.map((r, i) => `<div class="rule" data-i="${i}">
     <div class="row"><input type="checkbox" data-f="on" ${r.on ? 'checked' : ''}><input data-f="name" value="${esc(r.name)}" class="grow"><button data-del title="Eliminar regla">✕</button></div>
     <div class="row"><select data-f="type">${Object.entries(TYPE_LABEL).map(([k, v]) => `<option value="${k}" ${r.type === k ? 'selected' : ''}>${v}</option>`).join('')}</select>
-    ${r.type === 'kind' ? `<select data-f="value">${[['code', 'Código'], ['table', 'Tabla'], ['hdr', 'Encabezado/pie de página (PDF)'], ['h', 'Título']].map(([k, v]) => `<option value="${k}" ${r.value === k ? 'selected' : ''}>${v}</option>`).join('')}</select>` : `<input data-f="value" class="grow" value="${esc(r.value)}" placeholder="${r.type === 'marker' ? 'ej. data-type=note' : 'ej. Figura \\d+'}">`}</div>
+    ${r.type === 'kind' ? `<select data-f="value">${[['code', 'Código'], ['table', 'Tabla'], ['math', 'Ecuación'], ['hdr', 'Encabezado/pie de página (PDF)'], ['h', 'Título']].map(([k, v]) => `<option value="${k}" ${r.value === k ? 'selected' : ''}>${v}</option>`).join('')}</select>` : `<input data-f="value" class="grow" value="${esc(r.value)}" placeholder="${r.type === 'marker' ? 'ej. data-type=note' : 'ej. Figura \\d+'}">`}</div>
     <div class="row"><select data-f="action">
       <option value="notice" ${r.action === 'notice' ? 'selected' : ''}>Reemplazar todo el bloque por un aviso</option>
       <option value="skip" ${r.action === 'skip' ? 'selected' : ''}>Omitir en silencio</option>
