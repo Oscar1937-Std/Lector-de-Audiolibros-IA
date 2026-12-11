@@ -11,7 +11,9 @@ import android.content.Intent;
 import android.content.IntentFilter;
 import android.media.AudioAttributes;
 import android.media.AudioFocusRequest;
+import android.media.AudioFormat;
 import android.media.AudioManager;
+import android.media.AudioTrack;
 import android.media.MediaMetadata;
 import android.media.session.MediaSession;
 import android.media.session.PlaybackState;
@@ -22,6 +24,7 @@ import android.os.Bundle;
 import android.os.Handler;
 import android.os.IBinder;
 import android.os.Looper;
+import android.view.KeyEvent;
 import android.os.PowerManager;
 import android.speech.tts.TextToSpeech;
 import android.speech.tts.UtteranceProgressListener;
@@ -74,6 +77,9 @@ public class TtsService extends Service {
     private String bookTitle = "";
     private final List<String> chapterTitles = new ArrayList<>();
     private boolean noisyRegistered;
+    // Android envía los botones de los audífonos a la app que reprodujo audio por última vez.
+    // La voz la reproduce el motor (SherpaTTS), así que la app reproduce silencio a la vez para ser "el reproductor".
+    private AudioTrack silence;
     private final BroadcastReceiver noisy = new BroadcastReceiver() {
         @Override public void onReceive(Context c, Intent i) { if (AudioManager.ACTION_AUDIO_BECOMING_NOISY.equals(i.getAction())) pauseReading(); }
     };
@@ -191,6 +197,20 @@ public class TtsService extends Service {
             @Override public void onSkipToPrevious() { skip(-1); }
             @Override public void onFastForward() { skip(1); }
             @Override public void onRewind() { skip(-1); }
+            @Override public boolean onMediaButtonEvent(Intent i) {
+                KeyEvent ev = i.getParcelableExtra(Intent.EXTRA_KEY_EVENT);
+                if (ev == null || ev.getAction() != KeyEvent.ACTION_DOWN || ev.getRepeatCount() > 0) return super.onMediaButtonEvent(i);
+                switch (ev.getKeyCode()) {
+                    case KeyEvent.KEYCODE_HEADSETHOOK:
+                    case KeyEvent.KEYCODE_MEDIA_PLAY_PAUSE: if (playing) pauseReading(); else resumeReading(); return true;
+                    case KeyEvent.KEYCODE_MEDIA_PLAY: resumeReading(); return true;
+                    case KeyEvent.KEYCODE_MEDIA_PAUSE: pauseReading(); return true;
+                    case KeyEvent.KEYCODE_MEDIA_NEXT: skip(1); return true;
+                    case KeyEvent.KEYCODE_MEDIA_PREVIOUS: skip(-1); return true;
+                    case KeyEvent.KEYCODE_MEDIA_STOP: finish("user"); return true;
+                }
+                return super.onMediaButtonEvent(i);
+            }
         });
         session.setSessionActivity(PendingIntent.getActivity(this, 0, new Intent(this, MainActivity.class), piFlags()));
         recreateTts();
@@ -211,6 +231,28 @@ public class TtsService extends Service {
         if (Build.VERSION.SDK_INT >= 26) { if (focusReq != null) audio.abandonAudioFocusRequest(focusReq); }
         else audio.abandonAudioFocus(focusListener);
     }
+    private void silenceOn() {
+        try {
+            if (silence == null) {
+                int rate = 8000, frames = rate; // 1 s de silencio en bucle
+                silence = new AudioTrack.Builder()
+                        .setAudioAttributes(new AudioAttributes.Builder().setUsage(AudioAttributes.USAGE_MEDIA).setContentType(AudioAttributes.CONTENT_TYPE_SPEECH).build())
+                        .setAudioFormat(new AudioFormat.Builder().setEncoding(AudioFormat.ENCODING_PCM_16BIT).setSampleRate(rate).setChannelMask(AudioFormat.CHANNEL_OUT_MONO).build())
+                        .setBufferSizeInBytes(frames * 2).setTransferMode(AudioTrack.MODE_STATIC).build();
+                silence.write(new short[frames], 0, frames);
+                silence.setLoopPoints(0, frames, -1);
+            }
+            if (silence.getPlayState() != AudioTrack.PLAYSTATE_PLAYING) silence.play();
+        } catch (Exception ignored) { }
+    }
+    private void silenceOff(boolean release) {
+        try {
+            if (silence == null) return;
+            if (silence.getPlayState() == AudioTrack.PLAYSTATE_PLAYING) silence.pause();
+            if (release) { silence.release(); silence = null; }
+        } catch (Exception ignored) { silence = null; }
+    }
+
     private void setNoisy(boolean on) {
         if (on && !noisyRegistered) { registerReceiver(noisy, new IntentFilter(AudioManager.ACTION_AUDIO_BECOMING_NOISY)); noisyRegistered = true; }
         else if (!on && noisyRegistered) { try { unregisterReceiver(noisy); } catch (Exception ignored) { } noisyRegistered = false; }
@@ -223,6 +265,7 @@ public class TtsService extends Service {
         if (tts != null) tts.stop();
         if (wake.isHeld()) wake.release();
         setNoisy(false);
+        silenceOff(false);
         updateSession();
         Listener l = listener; if (l != null) l.onState(false);
     }
@@ -232,6 +275,8 @@ public class TtsService extends Service {
         playing = true; errors = 0;
         wake.acquire(12 * 60 * 60 * 1000L);
         setNoisy(true);
+        session.setActive(true);
+        silenceOn();
         updateSession();
         Listener l = listener; if (l != null) l.onState(true);
         speakCurrent();
@@ -389,6 +434,7 @@ public class TtsService extends Service {
         if (tts != null) tts.stop();
         if (wake != null && wake.isHeld()) wake.release();
         setNoisy(false);
+        silenceOff(true);
         abandonFocus();
         if (session != null) {
             session.setPlaybackState(new PlaybackState.Builder().setState(PlaybackState.STATE_STOPPED, 0, 0f).build());
@@ -442,6 +488,7 @@ public class TtsService extends Service {
         if (wake != null && wake.isHeld()) wake.release();
         setNoisy(false);
         abandonFocus();
+        silenceOff(true);
         if (session != null) session.release();
         if (instance == this) instance = null;
         super.onDestroy();
