@@ -506,6 +506,9 @@ $('#status').addEventListener('click', e => {
   const b = e.target.closest('[data-status]'); if (!b) return;
   currentStatus = b.dataset.status; LS.set('status', currentStatus); renderLibrary();
 });
+let searchText = '';
+let sortMode = LS.get('sort', 'az');
+const fold = t => t.normalize('NFD').replace(/[\u0300-\u036f]/g, '').toLowerCase();
 function renderLibrary() {
   renderFolders(); renderStatus();
   const list = $('#library-list');
@@ -514,7 +517,11 @@ function renderLibrary() {
   if (!shown.length && currentStatus) { list.innerHTML = `<p class="empty">No hay libros en «${STATUS.find(x => x[0] === currentStatus)[1]}»${currentFolder ? ' dentro de esta carpeta' : ''}.${currentStatus === 'fav' || currentStatus === 'next' ? ' Márcalos con ★ o 📌 en cada libro.' : ''}</p>`; return; }
   if (!shown.length && currentFolder === OTROS) { list.innerHTML = '<p class="empty">Todos tus libros están en alguna carpeta.</p>'; return; }
   if (!shown.length) { list.innerHTML = `<p class="empty">La carpeta «${esc(currentFolder)}» está vacía. Añade libros aquí con <b>＋ Añadir libro</b> o muévelos con 📁.</p>`; return; }
-  const sorted = shown.sort((a, b) => (b.lastRead || b.added) - (a.lastRead || a.added));
+  const q = fold(searchText.trim());
+  const found = q ? shown.filter(b => fold((b.title || '') + ' ' + (b.author || '')).includes(q)) : shown;
+  if (!found.length) { list.innerHTML = `<p class="empty">Ningún libro coincide con «${esc(searchText.trim())}»${currentFolder || currentStatus ? ' en esta vista' : ''}.</p>`; return; }
+  const byTitle = (a, b) => (a.title || '').localeCompare(b.title || '', 'es', { sensitivity: 'base', numeric: true });
+  const sorted = found.sort(sortMode === 'recent' ? (a, b) => (b.lastRead || b.added) - (a.lastRead || a.added) : sortMode === 'za' ? (a, b) => byTitle(b, a) : byTitle);
   list.innerHTML = sorted.map(m => {
     const pr = progressOf(m.id); const pct = m.blocks ? Math.round(100 * pr.bi / Math.max(1, m.blocks - 1)) : 0;
     return `<div class="book" data-id="${m.id}">
@@ -868,6 +875,13 @@ $('#rule-reset').onclick = () => { if (confirm('¿Restaurar las reglas por defec
 
 // ---------------- Navegación entre pantallas ----------------
 $('#btn-settings').onclick = () => { location.hash = 'ajustes'; };
+$('#sort').value = sortMode;
+$('#sort').onchange = e => { sortMode = e.target.value; LS.set('sort', sortMode); renderLibrary(); };
+$('#search').oninput = e => { searchText = e.target.value; renderLibrary(); };
+$('#btn-search').onclick = () => {
+  const row = $('#search-row'); row.hidden = !row.hidden;
+  if (row.hidden) { searchText = ''; $('#search').value = ''; renderLibrary(); } else $('#search').focus();
+};
 $('#btn-settings2').onclick = () => { location.hash = 'ajustes'; };
 function route() {
   const h = location.hash.slice(1);
