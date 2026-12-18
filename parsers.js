@@ -1,6 +1,6 @@
 'use strict';
 /* Convierte EPUB y PDF a una lista de bloques:
-   { k: 'p'|'h'|'code'|'table'|'hdr', t: texto, s: firma (EPUB: etiquetas/clases), p: página (PDF) }
+   { k: 'p'|'h'|'code'|'table'|'math'|'img'|'hdr', t: texto, h: HTML de la tabla, src: ruta de la imagen en el EPUB, s: firma (EPUB: etiquetas/clases), p: página (PDF) }
    y una lista de capítulos { title, b: índice del primer bloque }. */
 
 const Parsers = (() => {
@@ -75,14 +75,43 @@ const Parsers = (() => {
   function hasBlockDesc(el) {
     for (let c = el.firstElementChild; c; c = c.nextElementSibling) {
       const ln = c.localName.toLowerCase();
+      if (imgSrc(c)) return true;
       if (BLOCK_TAGS.has(ln) || (ln === 'math' && c.getAttribute('display') === 'block')) return true;
       if (!SKIP_TAGS.has(ln) && c.firstElementChild && hasBlockDesc(c)) return true;
     }
     return false;
   }
 
+  // imágenes (gráficos, figuras): se muestran en pantalla pero la voz no las lee
+  let curHref = '';
+  function imgSrc(el) {
+    const ln = el.localName.toLowerCase();
+    let src = '';
+    if (ln === 'img') src = el.getAttribute('src') || '';
+    else if (ln === 'svg') { const im = byLocal(el, 'image')[0]; if (im) src = im.getAttribute('xlink:href') || im.getAttributeNS('http://www.w3.org/1999/xlink', 'href') || im.getAttribute('href') || ''; }
+    if (!src || /^data:|^https?:/i.test(src)) return '';
+    try { return resolvePath(curHref, src); } catch (e) { return ''; }
+  }
+  // tabla: se guarda una copia limpia (sólo filas, celdas y texto) para mostrarla
+  const TBL_TAGS = new Set(['table', 'caption', 'thead', 'tbody', 'tfoot', 'tr', 'th', 'td']);
+  const escH = t => t.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
+  function tableHtml(el) {
+    const ln = el.localName.toLowerCase();
+    if (ln === 'th' || ln === 'td' || ln === 'caption') {
+      const span = ['colspan', 'rowspan'].map(a => { const v = parseInt(el.getAttribute(a), 10); return v > 1 && v < 100 ? ` ${a}="${v}"` : ''; }).join('');
+      return `<${ln}${span}>${escH(textOfEl(el))}</${ln}>`;
+    }
+    let inner = '';
+    for (let c = el.firstElementChild; c; c = c.nextElementSibling) {
+      const cl = c.localName.toLowerCase();
+      inner += TBL_TAGS.has(cl) && cl !== 'table' ? tableHtml(c) : (cl === 'table' ? '' : (c.firstElementChild ? tableHtml(c) : ''));
+    }
+    return TBL_TAGS.has(ln) ? `<${ln}>${inner}</${ln}>` : inner;
+  }
   function walk(el, blocks, chapterIdx) {
     const ln = el.localName.toLowerCase();
+    const isrc = imgSrc(el);
+    if (isrc) { blocks.push({ k: 'img', t: norm(el.getAttribute('alt') || '') || 'image', src: isrc, s: sigOf(el), c: chapterIdx }); return; }
     if (SKIP_TAGS.has(ln)) return;
     const push = (k, t, sigEl) => { if (t) blocks.push({ k, t, s: sigOf(sigEl || el), c: chapterIdx }); };
     if (ln === 'pre') { push('code', el.textContent.replace(/\s+$/,'')); return; }
@@ -90,7 +119,7 @@ const Parsers = (() => {
       const alts = Array.from(ln === 'math' ? [el] : el.getElementsByTagNameNS('*', 'math')).map(m => m.getAttribute('alttext') || '').filter(Boolean);
       push('math', norm(alts.join(' ; ')) || 'equation'); return;
     }
-    if (ln === 'table') { push('table', textOfEl(el)); return; }
+    if (ln === 'table') { const t = textOfEl(el); if (t) blocks.push({ k: 'table', t, h: tableHtml(el), s: sigOf(el), c: chapterIdx }); return; }
     if (/^h[1-6]$/.test(ln)) { push('h', textOfEl(el)); return; }
     if (!hasBlockDesc(el)) { push('p', textOfEl(el)); return; }
     // contenido mixto: agrupa nodos en línea consecutivos como un párrafo
@@ -100,6 +129,7 @@ const Parsers = (() => {
       if (c.nodeType === 3) { run.push(c.nodeValue); continue; }
       if (c.nodeType !== 1) continue;
       const cl = c.localName.toLowerCase();
+      if (imgSrc(c)) { flush(); walk(c, blocks, chapterIdx); continue; }
       if (SKIP_TAGS.has(cl)) continue;
       if (BLOCK_TAGS.has(cl) || hasBlockDesc(c)) { flush(); walk(c, blocks, chapterIdx); }
       else if (cl === 'br') run.push(' ');
@@ -157,6 +187,7 @@ const Parsers = (() => {
       const doc = parseXml(txt);
       const body = doc.body || byLocal(doc, 'body')[0]; if (!body) continue;
       const start = blocks.length;
+      curHref = item.href;
       walk(body, blocks, chapters.length);
       if (blocks.length > start) {
         const firstH = blocks.slice(start, start + 5).find(b => b.k === 'h');

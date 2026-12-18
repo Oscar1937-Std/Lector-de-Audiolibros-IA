@@ -94,6 +94,7 @@ function compileRules() {
 function computeUnits(blocks) {
   const rules = compileRules();
   return blocks.map(b => {
+    if (b.k === 'img') return { type: 'skip', rule: 'imagen' }; // se ve en pantalla, la voz la salta
     for (const r of rules) {
       let hit = false;
       if (r.type === 'kind') hit = b.k === r.value;
@@ -647,6 +648,16 @@ async function importFile(blob, name, existingId) {
     const book = type === 'pdf' ? await Parsers.parsePdf(buf, prog, name) : await Parsers.parseEpub(buf, prog);
     if (!book.blocks.length) throw new Error(type === 'pdf' ? 'El PDF no tiene texto (¿es escaneado?)' : 'No se encontró texto');
     const id = existingId || (Date.now().toString(36) + Math.random().toString(36).slice(2, 6));
+    if (existingId) try {
+      const oldBook = await DB.get('books', id), pr = progressOf(id);
+      if (oldBook && pr.bi > 0 && oldBook.blocks[pr.bi]) {
+        // se busca el mismo párrafo en la versión nueva (las imágenes añaden bloques)
+        const want = oldBook.blocks[pr.bi].t; let n = -1;
+        const near = book.blocks.findIndex((b, j) => j >= pr.bi - 5 && b.t === want);
+        n = near >= 0 ? near : book.blocks.findIndex(b => b.t === want);
+        if (n >= 0 && n !== pr.bi) { LS.set('prog.' + id, { bi: n, si: pr.si || 0, at: Date.now() }); if (NATIVE && AndroidTTS.savePos) AndroidTTS.savePos(id, n + ':' + (pr.si || 0), Date.now()); }
+      }
+    } catch (e) {}
     await DB.put('files', id, { blob, name });
     await DB.put('books', id, book);
     const meta = { id, title: book.title, type, lang: book.lang, blocks: book.blocks.length, added: Date.now(), fileName: name };
@@ -656,7 +667,7 @@ async function importFile(blob, name, existingId) {
     await DB.del('files', 'cover:' + id); // se vuelve a generar la portada
     saveLibrary(); renderLibrary();
     const counts = book.blocks.reduce((a, b) => (a[b.k] = (a[b.k] || 0) + 1, a), {});
-    toast(`Listo: ${book.chapters.length} capítulos, ${counts.code || 0} bloques de código detectados`, 4000);
+    toast(`Listo: ${book.chapters.length} capítulos, ${counts.code || 0} bloques de código, ${counts.table || 0} tablas y ${counts.img || 0} imágenes`, 4000);
   } catch (e) {
     console.error(e); toast('Error al procesar ' + name + ': ' + e.message, 6000);
   } finally { ov.hidden = true; }
@@ -682,14 +693,44 @@ async function openBook(id) {
   show('screen-reader'); renderPosition(true); updatePlayBtn(); setupMediaSession();
   location.hash = 'leer';
 }
+// imágenes del EPUB: se sacan del archivo original guardado, sólo las del capítulo que se ve
+const BOOKIMG = { id: '', zip: null, urls: new Map() };
+async function hydrateImages() {
+  const imgs = [...document.querySelectorAll('#text img[data-src]:not([src])')];
+  if (!imgs.length || !P.meta || P.meta.type !== 'epub') return;
+  const id = P.meta.id;
+  if (BOOKIMG.id !== id) {
+    for (const u of BOOKIMG.urls.values()) URL.revokeObjectURL(u);
+    BOOKIMG.id = id; BOOKIMG.urls = new Map(); BOOKIMG.zip = null;
+    const f = await DB.get('files', id); if (!f || BOOKIMG.id !== id) return;
+    BOOKIMG.zip = await JSZip.loadAsync(f.blob);
+  }
+  if (!BOOKIMG.zip) return;
+  for (const im of imgs) {
+    const src = im.dataset.src;
+    let u = BOOKIMG.urls.get(src);
+    if (!u) {
+      const zf = BOOKIMG.zip.file(src); if (!zf) { im.alt = im.alt || 'Imagen no encontrada'; continue; }
+      const ext = src.split('.').pop().toLowerCase();
+      const type = { svg: 'image/svg+xml', png: 'image/png', gif: 'image/gif', webp: 'image/webp' }[ext] || 'image/jpeg';
+      u = URL.createObjectURL(new Blob([await zf.async('arraybuffer')], { type }));
+      if (BOOKIMG.id !== id) return;
+      BOOKIMG.urls.set(src, u);
+    }
+    if (im.isConnected) im.src = u;
+  }
+  document.querySelectorAll('#text img[data-src]:not([src])').forEach(im => { const u = BOOKIMG.urls.get(im.dataset.src); if (u) im.src = u; });
+}
 function blockHtml(i) {
   const b = P.book.blocks[i], u = P.units[i];
   const cls = ['blk', 'k-' + b.k, 'u-' + u.type];
   let inner;
   if (b.k === 'code') inner = `<pre>${esc(b.t)}</pre>`;
   else if (b.k === 'h') inner = `<h3>${esc(b.t)}</h3>`;
+  else if (b.k === 'img') inner = `<img class="fig" data-src="${esc(b.src)}" alt="${esc(b.t === 'image' ? '' : b.t)}" ${BOOKIMG.urls.has(b.src) ? `src="${BOOKIMG.urls.get(b.src)}"` : ''}>`;
+  else if (b.k === 'table' && b.h) inner = `<div class="tbl">${b.h}</div>`;
   else inner = esc(b.t);
-  const badge = u.type === 'notice' ? `<span class="badge">🔊 «${esc(u.text)}»</span>` : u.type === 'skip' && u.rule !== 'vacío' ? `<span class="badge">🔇 Omitido: ${esc(u.rule)}</span>` : '';
+  const badge = u.type === 'notice' ? `<span class="badge">🔊 «${esc(u.text)}»</span>` : u.type === 'skip' && u.rule !== 'vacío' && u.rule !== 'imagen' ? `<span class="badge">🔇 Omitido: ${esc(u.rule)}</span>` : '';
   return `<div class="${cls.join(' ')}" data-i="${i}">${badge}${inner}</div>`;
 }
 function renderPosition(forceScroll) {
@@ -723,14 +764,23 @@ function renderPosition(forceScroll) {
     }
   }
   $('#seek').value = P.bi;
+  hydrateImages().catch(e => console.warn('img', e));
   const pct = Math.round(100 * P.bi / Math.max(1, P.units.length - 1));
   $('#pos').textContent = `${pct}% · cap. ${c + 1}/${ch.length}`;
+}
+function openViewer(src) {
+  let v = $('#viewer');
+  if (!v) { v = document.createElement('div'); v.id = 'viewer'; v.innerHTML = '<button class="icon" id="viewer-close">✕</button><div class="vwrap"><img></div>'; document.body.appendChild(v);
+    v.querySelector('#viewer-close').onclick = () => v.hidden = true;
+    v.querySelector('img').onclick = e => e.target.classList.toggle('zoom'); }
+  const im = v.querySelector('img'); im.src = src; im.classList.remove('zoom'); v.hidden = false;
 }
 function updatePlayBtn() {
   $('#btn-play').textContent = P.playing ? '⏸' : '▶';
   if ('mediaSession' in navigator) navigator.mediaSession.playbackState = P.playing ? 'playing' : 'paused';
 }
 $('#text').addEventListener('click', e => {
+  const fig = e.target.closest('img.fig'); if (fig && fig.src) { openViewer(fig.src); return; }
   const el = e.target.closest('.blk'); if (!el) return;
   const sp = e.target.closest('.s');
   jump(+el.dataset.i, sp && +el.dataset.i === P.bi ? +sp.dataset.s : 0);
