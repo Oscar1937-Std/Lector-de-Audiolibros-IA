@@ -85,6 +85,11 @@ public class MainActivity extends Activity implements TtsService.Listener {
             @Override public WebResourceResponse shouldInterceptRequest(WebView view, WebResourceRequest req) {
                 return loader.shouldInterceptRequest(req.getUrl());
             }
+            @Override public boolean onRenderProcessGone(WebView view, android.webkit.RenderProcessGoneDetail detail) {
+                // si Android cerró el proceso de la página, se vuelve a abrir en vez de cerrar la app
+                runOnUiThread(MainActivity.this::recreate);
+                return true;
+            }
             @Override public boolean shouldOverrideUrlLoading(WebView view, WebResourceRequest req) {
                 Uri u = req.getUrl();
                 if (HOST.equals(u.getHost())) return false;
@@ -106,6 +111,9 @@ public class MainActivity extends Activity implements TtsService.Listener {
             }
         });
         web.addJavascriptInterface(new Bridge(), "AndroidTTS");
+        // la página (Voz IA) debe seguir funcionando con la pantalla apagada: el proceso que la ejecuta
+        // conserva prioridad alta aunque no esté visible
+        if (Build.VERSION.SDK_INT >= 26) web.setRendererPriorityPolicy(WebView.RENDERER_PRIORITY_IMPORTANT, false);
         TtsService.listener = this;
         TtsService.probe(this); // prepara la lista de voces
 
@@ -151,6 +159,7 @@ public class MainActivity extends Activity implements TtsService.Listener {
     @Override public void onRange(String key, int start, int end) { js("window.__native&&__native.onRange(" + q(key) + "," + start + "," + end + ")"); }
     @Override public void onStopped(String reason) { js("window.__native&&__native.onStop(" + q(reason) + ")"); }
     @Override public void onHold(String key) { js("window.__native&&__native.onHold&&__native.onHold(" + q(key) + ")"); }
+    @Override public void onMedia(String cmd) { js("window.__native&&__native.onMedia&&__native.onMedia(" + q(cmd) + ")"); }
     @Override public void onState(boolean playing) { js("window.__native&&__native.onState&&__native.onState(" + playing + ")"); }
     static String q(String s) { return org.json.JSONObject.quote(s == null ? "" : s); }
 
@@ -162,6 +171,15 @@ public class MainActivity extends Activity implements TtsService.Listener {
             TtsService.pendingJson = json;
             if (Build.VERSION.SDK_INT >= 26) startForegroundService(i); else startService(i);
         }
+        @JavascriptInterface public void extStart(String json) {
+            Intent i = new Intent(MainActivity.this, TtsService.class);
+            i.setAction(TtsService.ACTION_EXT);
+            TtsService.pendingJson = json;
+            if (Build.VERSION.SDK_INT >= 26) startForegroundService(i); else startService(i);
+        }
+        @JavascriptInterface public void extState(boolean playing, String chapter, String title) { TtsService.extState(playing, chapter, title); }
+        @JavascriptInterface public void savePos(String bookId, String key, double at) { TtsService.savePos(MainActivity.this, bookId, key, (long) at); }
+        @JavascriptInterface public String savedPos(String bookId) { return TtsService.savedPos(MainActivity.this, bookId); }
         @JavascriptInterface public void stop() { TtsService.stopNow(MainActivity.this); }
         @JavascriptInterface public void pause() { TtsService.pauseNow(); }
         @JavascriptInterface public boolean isActive() { return TtsService.isActive(); }

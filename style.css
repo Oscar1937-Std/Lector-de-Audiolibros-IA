@@ -95,3 +95,4 @@ select.full{width:100%;font:inherit;color:inherit;background:var(--card);border:
 .search-row{display:flex;gap:.4em;margin:0 0 .8em}.search-row[hidden]{display:none}
 .search-row input{flex:1;min-width:0;font-size:1em;padding:.5em .7em;border-radius:.6em;border:1px solid var(--mut);background:transparent;color:inherit}
 .search-row select{font-size:.95em;padding:.4em;border-radius:.6em}
+button.icon.lang{font-size:.8em;font-weight:700;border:1.5px solid rgba(255,255,255,.7);border-radius:.5em;padding:.15em .45em;margin:0 .2em}

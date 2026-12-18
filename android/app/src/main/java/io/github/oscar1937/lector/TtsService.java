@@ -48,6 +48,8 @@ public class TtsService extends Service {
         void onStopped(String reason);
         void onState(boolean playing);
         void onHold(String key);
+        /** Modo externo (Voz IA de la página): orden de los controles multimedia. */
+        void onMedia(String cmd);
     }
 
     static final String ACTION_PLAY = "lector.PLAY";
@@ -62,6 +64,10 @@ public class TtsService extends Service {
     static volatile Listener listener;
     static volatile TtsService instance;
     static volatile String pendingJson;
+    static final String ACTION_EXT = "lector.EXT";
+    // modo externo: la voz la reproduce la página (Voz IA); el servicio sólo mantiene viva la app
+    // con la pantalla apagada y recibe los botones de audífonos, notificación y pantalla de bloqueo
+    private boolean ext;
 
     // motor auxiliar para listar voces y para "Probar" fuera de la lectura
     private static TextToSpeech probe;
@@ -85,6 +91,7 @@ public class TtsService extends Service {
         @Override public void onReceive(Context c, Intent i) { if (AudioManager.ACTION_AUDIO_BECOMING_NOISY.equals(i.getAction())) pauseReading(); }
     };
     private final AudioManager.OnAudioFocusChangeListener focusListener = change -> main.post(() -> {
+        if (ext) return;
         if (change == AudioManager.AUDIOFOCUS_LOSS) { resumeOnFocus = false; pauseReading(); }
         else if (change == AudioManager.AUDIOFOCUS_LOSS_TRANSIENT) { if (playing) { resumeOnFocus = true; pauseReading(); } }
         else if (change == AudioManager.AUDIOFOCUS_GAIN && resumeOnFocus) { resumeOnFocus = false; resumeReading(); }
@@ -171,6 +178,21 @@ public class TtsService extends Service {
     static void pauseNow() {
         TtsService s = instance;
         if (s != null) s.main.post(s::pauseReading);
+    }
+    static void extState(boolean playingNow, String chapter, String title) {
+        TtsService s = instance;
+        if (s != null) s.main.post(() -> s.applyExtState(playingNow, chapter, title));
+    }
+    static void savePos(Context c, String bookId, String key, long at) {
+        // commit(): se escribe en disco al momento, aunque Android cierre la app justo después
+        c.getSharedPreferences(PREFS, MODE_PRIVATE).edit().putString("prog_" + bookId, key + "@" + at).commit();
+    }
+    static String savedPos(Context c, String bookId) {
+        String v = c.getSharedPreferences(PREFS, MODE_PRIVATE).getString("prog_" + bookId, "");
+        int i = v.lastIndexOf('@');
+        if (i < 0) return "";
+        try { return new JSONObject().put("key", v.substring(0, i)).put("at", Long.parseLong(v.substring(i + 1))).toString(); }
+        catch (Exception e) { return ""; }
     }
     static boolean isActive() { TtsService s = instance; return s != null && s.active; }
 
@@ -260,7 +282,20 @@ public class TtsService extends Service {
     }
 
     // ---- reproducción: pausa conservando la posición, como un reproductor de música ----
+    private void media(String cmd) { Listener l = listener; if (l != null) l.onMedia(cmd); }
+    private void applyExtState(boolean playingNow, String chapter, String title) {
+        if (!active || !ext) return;
+        if (title != null && !title.isEmpty()) bookTitle = title;
+        chapterTitles.clear(); chapterTitles.add(chapter == null ? "" : chapter);
+        if (playingNow != playing) {
+            playing = playingNow;
+            if (playing) { wake.acquire(12 * 60 * 60 * 1000L); setNoisy(true); silenceOn(); }
+            else { if (wake.isHeld()) wake.release(); setNoisy(false); silenceOff(false); }
+        }
+        updateSession();
+    }
     void pauseReading() {
+        if (ext) { if (active && playing) media("pause"); return; }
         if (!active || !playing) return;
         playing = false; seq++;
         if (tts != null) tts.stop();
@@ -271,6 +306,7 @@ public class TtsService extends Service {
         Listener l = listener; if (l != null) l.onState(false);
     }
     void resumeReading() {
+        if (ext) { if (active && !playing) media("play"); return; }
         if (!active || playing || items.isEmpty()) return;
         // modo estudio: al continuar se salta el bloque (código, tabla…) en el que se pausó
         if (idx < items.size() && items.get(idx).pause) idx++;
@@ -286,6 +322,7 @@ public class TtsService extends Service {
         speakCurrent();
     }
     void skip(int dir) {
+        if (ext) { if (active) media(dir > 0 ? "next" : "prev"); return; }
         if (!active || items.isEmpty()) return;
         idx = Math.max(0, Math.min(items.size() - 1, idx + dir));
         seq++;
@@ -298,6 +335,7 @@ public class TtsService extends Service {
     }
 
     private String chapterTitle() {
+        if (ext) return chapterTitles.isEmpty() ? bookTitle : chapterTitles.get(0);
         if (items.isEmpty() || idx >= items.size()) return bookTitle;
         int c = items.get(idx).ch;
         return c >= 0 && c < chapterTitles.size() ? chapterTitles.get(c) : bookTitle;
@@ -324,7 +362,7 @@ public class TtsService extends Service {
         ttsReady = false; lastVoiceSet = null;
         tts = new TextToSpeech(getApplicationContext(), status -> main.post(() -> {
             ttsReady = status == TextToSpeech.SUCCESS;
-            if (!ttsReady) { finish("engine"); return; }
+            if (!ttsReady) { if (!ext) finish("engine"); return; }
             tts.setOnUtteranceProgressListener(progress);
             tts.setAudioAttributes(new AudioAttributes.Builder().setUsage(AudioAttributes.USAGE_MEDIA).setContentType(AudioAttributes.CONTENT_TYPE_SPEECH).build());
             if (playing) speakCurrent();
@@ -335,6 +373,19 @@ public class TtsService extends Service {
         startAsForeground();
         String action = intent == null ? null : intent.getAction();
         if (ACTION_STOP.equals(action)) { finish("user"); return START_NOT_STICKY; }
+        if (ACTION_EXT.equals(action) && pendingJson != null) {
+            String json = pendingJson; pendingJson = null;
+            try {
+                JSONObject o = new JSONObject(json);
+                bookId = o.optString("bookId", ""); bookTitle = o.optString("bookTitle", "");
+                chapterTitles.clear(); chapterTitles.add(o.optString("chapter", ""));
+            } catch (Exception ignored) { }
+            if (tts != null) tts.stop();
+            items.clear(); ext = true; active = true; seq++; playing = false;
+            session.setActive(true);
+            applyExtState(true, chapterTitles.isEmpty() ? "" : chapterTitles.get(0), bookTitle);
+            return START_NOT_STICKY;
+        }
         if (!ACTION_PLAY.equals(action) && !active) { finish("empty"); return START_NOT_STICKY; }
         if (ACTION_TOGGLE.equals(action)) { if (playing) pauseReading(); else resumeReading(); return START_NOT_STICKY; }
         if (ACTION_PAUSE.equals(action)) { pauseReading(); return START_NOT_STICKY; }
@@ -342,6 +393,7 @@ public class TtsService extends Service {
         if (ACTION_PREV.equals(action)) { skip(-1); return START_NOT_STICKY; }
         if (ACTION_PLAY.equals(action) && pendingJson != null) {
             String json = pendingJson; pendingJson = null;
+            ext = false;
             boolean startPaused = json.contains("\"startPaused\":true");
             if (load(json)) {
                 active = true; seq++;
@@ -385,7 +437,7 @@ public class TtsService extends Service {
     }
 
     private void speakCurrent() {
-        if (!playing || !ttsReady) return;
+        if (ext || !playing || !ttsReady) return;
         if (idx >= items.size()) { finish("end"); return; }
         if (sleepAt > 0 && System.currentTimeMillis() >= sleepAt) { finish("sleep"); return; }
         Item it = items.get(idx);
@@ -440,6 +492,7 @@ public class TtsService extends Service {
 
     private void finish(String reason) {
         boolean was = playing || active;
+        ext = false;
         playing = false; active = false; seq++;
         if (tts != null) tts.stop();
         if (wake != null && wake.isHeld()) wake.release();

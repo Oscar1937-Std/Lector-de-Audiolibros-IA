@@ -152,10 +152,14 @@ const keepAlive = (() => {
 // ---------------- Reproductor ----------------
 const P = { sleepChapter: -1, book: null, meta: null, units: [], bi: 0, si: 0, playing: false, uid: 0, utter: null, errors: 0, sleepAt: 0, renderedCh: -1 };
 
+// idioma en que se lee el libro: el elegido por el usuario (botón EN/ES) o el detectado en el archivo
+const bookLang = () => (P.meta && P.meta.readLang) || (P.book && P.book.lang) || 'en';
+const NOTICE_ES = { 'see code snippet in book': 'Ver fragmento de código en el libro', 'see table in book': 'Ver tabla en el libro', 'see equation in book': 'Ver ecuación en el libro', 'see image in book': 'Ver imagen en el libro', 'see formula in book': 'ver fórmula en el libro' };
+const sayLang = t => langKey(bookLang()) === 'es' ? (NOTICE_ES[t.trim().toLowerCase()] || t.replace(/see formula in book/g, 'ver fórmula en el libro')) : t;
 function sentencesOf(i) {
   const u = P.units[i]; if (!u) return [];
-  if (u.type === 'say') return u.s || (u.s = splitSentences(u.text));
-  if (u.type === 'notice') return [u.text];
+  if (u.type === 'say') return u.s || (u.s = splitSentences(sayLang(u.text)));
+  if (u.type === 'notice') return [sayLang(u.text)];
   return [];
 }
 function chapterOf(bi) {
@@ -163,9 +167,32 @@ function chapterOf(bi) {
   for (let i = 0; i < ch.length; i++) if (ch[i].b <= bi) c = i; else break;
   return c;
 }
+function bestProgress(id) {
+  const pr = progressOf(id);
+  if (NATIVE && AndroidTTS.savedPos) try {
+    const j = JSON.parse(AndroidTTS.savedPos(id) || 'null');
+    if (j && j.key && (j.at || 0) > (pr.at || 0)) { const [bi, si] = j.key.split(':').map(Number); return { bi, si, at: j.at }; }
+  } catch (e) {}
+  return pr;
+}
+// con la Voz IA o la del navegador dentro de la app, un servicio de Android mantiene viva la app
+// con la pantalla apagada y lleva los controles de audífonos / notificación / pantalla de bloqueo
+const EXT = () => NATIVE && settings.engine !== 'nativo' && !!AndroidTTS.extStart;
+let extSent = '';
+function extUpdate(force) {
+  if (!P.book) return;
+  const ch = (P.book.chapters[chapterOf(P.bi)] || {}).title || '';
+  const sig = P.playing + '|' + ch;
+  if (!force && sig === extSent) return;
+  extSent = sig;
+  try { AndroidTTS.extState(!!P.playing, ch, P.book.title); } catch (e) {}
+}
 function saveProgress() {
   if (!P.meta) return;
-  LS.set('prog.' + P.meta.id, { bi: P.bi, si: P.si, at: Date.now() });
+  const at = Date.now();
+  LS.set('prog.' + P.meta.id, { bi: P.bi, si: P.si, at });
+  if (NATIVE && AndroidTTS.savePos) try { AndroidTTS.savePos(P.meta.id, P.bi + ':' + P.si, at); } catch (e) {}
+  if (EXT()) extUpdate();
   P.meta.lastRead = Date.now();
 }
 function skipForward() {
@@ -206,8 +233,8 @@ function sysEnqueue(id, n) {
     const pos = q.next, u = P.units[pos.bi], notice = u.type === 'notice';
     if (notice && studyMode()) { q.hold = pos; break; }
     const ut = new SpeechSynthesisUtterance(sentencesOf(pos.bi)[pos.si]);
-    const v = pickVoice(P.book.lang, settings.voices[langKey(P.book.lang)]);
-    if (v) { ut.voice = v; ut.lang = v.lang; } else ut.lang = P.book.lang;
+    const v = pickVoice(bookLang(), settings.voices[langKey(bookLang())]);
+    if (v) { ut.voice = v; ut.lang = v.lang; } else ut.lang = bookLang();
     ut.rate = settings.rate; ut.pitch = settings.pitch;
     ut.onstart = () => {
       if (id !== P.uid) return;
@@ -288,7 +315,7 @@ function posAfter(bi, si) {
 }
 function iaItem(pos) {
   const u = P.units[pos.bi], notice = u.type === 'notice';
-  const voice = iaVoiceFor(P.book.lang);
+  const voice = iaVoiceFor(bookLang());
   return { key: pos.bi + ':' + pos.si + ':' + voice, text: sentencesOf(pos.bi)[pos.si], voice };
 }
 const IA_AHEAD = 14;
@@ -370,7 +397,7 @@ function nativeSpeak(startPaused) {
   P.bi = start.bi; P.si = start.si; saveProgress(); renderPosition();
   // Se envía cada párrafo entero como una sola locución: el motor de voz mantiene la entonación
   // y el volumen dentro del párrafo (frase por frase sonaba como si arrancara de nuevo cada vez).
-  const items = [], lang = P.book.lang || 'en', voice = settings.nativeVoices[langKey(lang)] || '';
+  const items = [], lang = bookLang(), voice = settings.nativeVoices[langKey(lang)] || '';
   P.nativeMap = new Map();
   let pos = start, chars = 0;
   while (pos && items.length < 1500 && chars < 600000) {
@@ -393,6 +420,15 @@ function nativeSpeak(startPaused) {
   AndroidTTS.play(JSON.stringify({ bookId: P.meta.id, bookTitle: P.book.title, chapters: P.book.chapters.map(c => c.title), startPaused: !!startPaused, items, rate: settings.rate, pitch: settings.pitch, sleepAt: P.sleepAt || 0, stopChapter: P.sleepChapter >= 0 ? P.sleepChapter : -1 }));
 }
 window.__native = {
+  onMedia(cmd) {
+    if (!P.book || settings.engine === 'nativo') return;
+    if (cmd === 'play') { if (!P.playing) play(); }
+    else if (cmd === 'pause') { if (P.playing) pause(); }
+    else if (cmd === 'toggle') { P.playing ? pause() : play(); }
+    else if (cmd === 'next') nav.nextPara();
+    else if (cmd === 'prev') nav.prevPara();
+    else if (cmd === 'stop') { if (P.playing) pause(); }
+  },
   onStart(key) {
     if (!P.book || !P.playing) return;
     const m = P.nativeMap && P.nativeMap.get(key);
@@ -411,6 +447,7 @@ window.__native = {
   onHold(key) { const bi = +key.split(':')[0]; P.bi = bi; P.si = 0; P.playing = false; updatePlayBtn(); saveProgress(); renderPosition(true); toast('Modo estudio: revisa el bloque en el libro y pulsa ▶ (o el botón de tus audífonos) para continuar', 5000); },
   onState(playing) { if (settings.engine === 'nativo') { P.playing = playing; updatePlayBtn(); if (!playing) saveLibrary(); } },
   onStop(reason) {
+    if (settings.engine !== 'nativo' && reason === 'user') { if (P.playing) pause(); return; }
     P.playing = false; updatePlayBtn(); saveLibrary();
     const msg = { sleep: 'Temporizador: lectura pausada', chapter: 'Fin del capítulo: lectura pausada', end: 'Fin del libro', error: 'El motor de voz falló varias veces', engine: 'No se pudo iniciar el motor de voz del teléfono' }[reason];
     if (reason === 'sleep' || reason === 'chapter') setSleep(0);
@@ -420,7 +457,7 @@ window.__native = {
 function nativeSync() {
   // al volver a la app: adoptar la posición a la que llegó el servicio con la pantalla apagada
   if (!NATIVE || !P.book || !P.meta) return;
-  const key = AndroidTTS.position(P.meta.id);
+  const key = settings.engine === 'nativo' ? AndroidTTS.position(P.meta.id) : '';
   if (key) { const [bi, si] = key.split(':').map(Number); if (bi < P.units.length && (bi !== P.bi || si !== P.si)) { P.bi = bi; P.si = si; saveProgress(); renderPosition(true); } }
   const playingNow = AndroidTTS.isPlaying();
   if (settings.engine === 'nativo' && P.playing !== playingNow) { P.playing = playingNow; updatePlayBtn(); }
@@ -435,7 +472,8 @@ function play() {
   clearTimeout(P.nativeT);
   P.playing = true; P.errors = 0; P.uid++;
   if ('speechSynthesis' in window) speechSynthesis.cancel();
-  if (settings.engine !== 'nativo') keepAlive.start();
+  if (EXT()) { extSent = ''; AndroidTTS.extStart(JSON.stringify({ bookId: P.meta ? P.meta.id : '', bookTitle: P.book ? P.book.title : '', chapter: P.book ? (P.book.chapters[chapterOf(P.bi)] || {}).title || '' : '' })); extSent = 'true|' + (P.book ? (P.book.chapters[chapterOf(P.bi)] || {}).title || '' : ''); }
+  else if (settings.engine !== 'nativo') keepAlive.start();
   updatePlayBtn();
   setTimeout(speak, 60);
 }
@@ -444,8 +482,9 @@ function pause() {
   if ('speechSynthesis' in window) speechSynthesis.cancel();
   IA.stopAll(); $('#btn-play').classList.remove('loading');
   // con la voz del teléfono se pausa sin cerrar el reproductor, para poder continuar desde los audífonos
-  if (NATIVE) { if (settings.engine === 'nativo' && P.book) AndroidTTS.pause(); else AndroidTTS.stop(); }
-  keepAlive.stop(); saveProgress(); saveLibrary(); updatePlayBtn();
+  // en pausa el reproductor sigue en la notificación, para poder continuar desde los audífonos
+  if (NATIVE) { if (settings.engine === 'nativo' && P.book) AndroidTTS.pause(); else if (!EXT()) AndroidTTS.stop(); }
+  keepAlive.stop(); saveProgress(); if (EXT()) extUpdate(); saveLibrary(); updatePlayBtn();
 }
 function jump(bi, si = 0) {
   const was = P.playing; P.uid++;
@@ -634,11 +673,12 @@ async function openBook(id) {
   if (!book) return toast('No se pudo abrir el libro');
   P.book = book; P.meta = library.find(b => b.id === id);
   P.units = computeUnits(book.blocks);
-  const pr = progressOf(id); P.bi = Math.min(pr.bi || 0, P.units.length - 1); P.si = pr.si || 0;
+  const pr = bestProgress(id); P.bi = Math.min(pr.bi || 0, P.units.length - 1); P.si = pr.si || 0;
   P.renderedCh = -1;
   $('#reader-title').textContent = book.title;
   $('#seek').max = Math.max(0, P.units.length - 1);
   nativeSync();
+  updateLangBtn();
   show('screen-reader'); renderPosition(true); updatePlayBtn(); setupMediaSession();
   location.hash = 'leer';
 }
@@ -702,6 +742,17 @@ $('#btn-pc').onclick = nav.prevChapter; $('#btn-nc').onclick = nav.nextChapter;
 $('#seek').addEventListener('input', e => { const i = +e.target.value; $('#pos').textContent = Math.round(100 * i / Math.max(1, P.units.length - 1)) + '% (suelta para saltar)'; });
 $('#seek').addEventListener('change', e => jump(+e.target.value));
 $('#btn-back').onclick = () => { history.back(); };
+function updateLangBtn() { $('#btn-lang').textContent = langKey(bookLang()) === 'es' ? 'ES' : 'EN'; }
+$('#btn-lang').onclick = () => {
+  if (!P.book || !P.meta) return;
+  const was = P.playing; if (was) pause();
+  P.meta.readLang = langKey(bookLang()) === 'es' ? 'en' : 'es';
+  saveLibrary();
+  P.units = computeUnits(P.book.blocks); P.renderedCh = -1;
+  updateLangBtn(); renderPosition(true);
+  toast(P.meta.readLang === 'es' ? 'Este libro se leerá en español' : 'This book will be read in English (inglés)', 3000);
+  if (was) play();
+};
 $('#btn-toc').onclick = () => {
   const c = chapterOf(P.bi);
   $('#toc-list').innerHTML = P.book.chapters.map((ch, i) => `<li class="${i === c ? 'on' : ''}" data-b="${ch.b}">${esc(ch.title)}</li>`).join('');
