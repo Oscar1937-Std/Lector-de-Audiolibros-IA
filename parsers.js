@@ -4,6 +4,8 @@
    y una lista de capítulos { title, b: índice del primer bloque }. */
 
 const Parsers = (() => {
+  // versión del analizador: los libros importados con una versión anterior se reprocesan solos al abrirlos
+  const PARSER_V = 3;
   const norm = s => s.replace(/[­​]/g, '').replace(/\s+/g, ' ').trim();
 
   // ---------------- EPUB ----------------
@@ -64,6 +66,32 @@ const Parsers = (() => {
     return out;
   }
   const textOfEl = el => norm(textOf(el, []).join(''));
+  // Igual que textOf, pero conserva el formato en línea (cursiva, negrita, código, sub/superíndice) como HTML limpio.
+  // El texto visible es idéntico al que lee la voz, así se puede marcar la frase que suena.
+  const escH0 = t => t.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
+  const INLINE_FMT = { em: 'em', i: 'em', cite: 'em', dfn: 'em', var: 'em', strong: 'strong', b: 'strong', code: 'code', tt: 'code', kbd: 'code', samp: 'code', sub: 'sub', sup: 'sup' };
+  function htmlOf(node, out) {
+    for (let c = node.firstChild; c; c = c.nextSibling) {
+      if (c.nodeType === 3) out.push(escH0(c.nodeValue));
+      else if (c.nodeType === 1) {
+        const ln = c.localName.toLowerCase();
+        if (SKIP_TAGS.has(ln)) continue;
+        if (ln === 'br') { out.push(' '); continue; }
+        if (ln === 'math') { out.push(' <em>' + escH0(mathSpoken(c)) + '</em> '); continue; }
+        if (isNoteRef(c)) continue;
+        if (BLOCK_TAGS.has(ln)) out.push(' ');
+        let tag = INLINE_FMT[ln];
+        if (!tag && ln === 'span') { const cl = c.getAttribute('class') || ''; if (/\b(literal|code|monospace|mono)\b/i.test(cl)) tag = 'code'; else if (/\b(italic|emphasis)\b/i.test(cl)) tag = 'em'; else if (/\b(bold|strong)\b/i.test(cl)) tag = 'strong'; }
+        if (tag) out.push('<' + tag + '>');
+        htmlOf(c, out);
+        if (tag) out.push('</' + tag + '>');
+        if (BLOCK_TAGS.has(ln)) out.push(' ');
+      }
+    }
+    return out;
+  }
+  const FMT_RE = /<(em|strong|code|sub|sup)>/;
+  const htmlNorm = h => h.replace(/\s+/g, ' ').trim();
   // Fórmulas MathML: las cortas se leen con su texto alternativo; las largas se remiten al libro
   function mathSpoken(m) {
     let alt = norm(m.getAttribute('alttext') || '');
@@ -113,28 +141,34 @@ const Parsers = (() => {
     const isrc = imgSrc(el);
     if (isrc) { blocks.push({ k: 'img', t: norm(el.getAttribute('alt') || '') || 'image', src: isrc, s: sigOf(el), c: chapterIdx }); return; }
     if (SKIP_TAGS.has(ln)) return;
-    const push = (k, t, sigEl) => { if (t) blocks.push({ k, t, s: sigOf(sigEl || el), c: chapterIdx }); };
+    const push = (k, t, sigEl, h) => { if (t) { const b = { k, t, s: sigOf(sigEl || el), c: chapterIdx }; if (h && FMT_RE.test(h)) b.h = htmlNorm(h); blocks.push(b); } };
     if (ln === 'pre') { push('code', el.textContent.replace(/\s+$/,'')); return; }
     if (el.getAttribute('data-type') === 'equation' || (ln === 'math' && el.getAttribute('display') === 'block')) {
       const alts = Array.from(ln === 'math' ? [el] : el.getElementsByTagNameNS('*', 'math')).map(m => m.getAttribute('alttext') || '').filter(Boolean);
       push('math', norm(alts.join(' ; ')) || 'equation'); return;
     }
     if (ln === 'table') { const t = textOfEl(el); if (t) blocks.push({ k: 'table', t, h: tableHtml(el), s: sigOf(el), c: chapterIdx }); return; }
-    if (/^h[1-6]$/.test(ln)) { push('h', textOfEl(el)); return; }
-    if (!hasBlockDesc(el)) { push('p', textOfEl(el)); return; }
+    if (/^h[1-6]$/.test(ln)) {
+      // el pie de una figura (O'Reilly lo pone en <h6> dentro de <figure>) no es un título de sección
+      let f = el.parentNode, inFig = false;
+      for (let n = 0; f && f.nodeType === 1 && n < 3; n++, f = f.parentNode) if (f.localName.toLowerCase() === 'figure' || /\bfigure\b/.test(f.getAttribute('class') || '')) { inFig = true; break; }
+      push(inFig ? 'cap' : 'h', textOfEl(el), null, inFig ? htmlOf(el, []).join('') : ''); return;
+    }
+    if (ln === 'figcaption') { push('cap', textOfEl(el), null, htmlOf(el, []).join('')); return; }
+    if (!hasBlockDesc(el)) { push('p', textOfEl(el), null, htmlOf(el, []).join('')); return; }
     // contenido mixto: agrupa nodos en línea consecutivos como un párrafo
-    let run = [];
-    const flush = () => { const t = norm(run.join('')); run = []; push('p', t); };
+    let run = [], hrun = [];
+    const flush = () => { const t = norm(run.join('')), h = hrun.join(''); run = []; hrun = []; push('p', t, null, h); };
     for (let c = el.firstChild; c; c = c.nextSibling) {
-      if (c.nodeType === 3) { run.push(c.nodeValue); continue; }
+      if (c.nodeType === 3) { run.push(c.nodeValue); hrun.push(escH0(c.nodeValue)); continue; }
       if (c.nodeType !== 1) continue;
       const cl = c.localName.toLowerCase();
       if (imgSrc(c)) { flush(); walk(c, blocks, chapterIdx); continue; }
       if (SKIP_TAGS.has(cl)) continue;
       if (BLOCK_TAGS.has(cl) || hasBlockDesc(c)) { flush(); walk(c, blocks, chapterIdx); }
-      else if (cl === 'br') run.push(' ');
-      else if (cl === 'math') { if (c.getAttribute('display') === 'block') { flush(); walk(c, blocks, chapterIdx); } else run.push(' ' + mathSpoken(c) + ' '); }
-      else if (!isNoteRef(c)) run.push(textOf(c, []).join(''));
+      else if (cl === 'br') { run.push(' '); hrun.push(' '); }
+      else if (cl === 'math') { if (c.getAttribute('display') === 'block') { flush(); walk(c, blocks, chapterIdx); } else { const m = mathSpoken(c); run.push(' ' + m + ' '); hrun.push(' <em>' + escH0(m) + '</em> '); } }
+      else if (!isNoteRef(c)) { run.push(textOf(c, []).join('')); const w = document.createElement('div'); w.appendChild(c.cloneNode(true)); hrun.push(htmlOf(w, []).join('')); }
     }
     flush();
   }
@@ -196,7 +230,7 @@ const Parsers = (() => {
       if (onProgress) onProgress((i + 1) / spine.length);
       if (i % 3 === 0) await new Promise(r => setTimeout(r, 0));
     }
-    return { title, lang, blocks, chapters };
+    return { title, lang, blocks, chapters, pv: PARSER_V };
   }
 
   // ---------------- PDF ----------------
@@ -376,5 +410,5 @@ const Parsers = (() => {
     return thumb(c);
   }
 
-  return { parseEpub, parsePdf, coverEpub, coverPdf, norm };
+  return { parseEpub, parsePdf, coverEpub, coverPdf, norm, PARSER_V };
 })();

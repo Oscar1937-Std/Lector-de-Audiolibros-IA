@@ -637,10 +637,10 @@ $('#library-list').addEventListener('click', async e => {
   }
 });
 
-async function importFile(blob, name, existingId) {
+async function importFile(blob, name, existingId, quiet) {
   const type = /\.pdf$/i.test(name) || blob.type === 'application/pdf' ? 'pdf' : /\.epub$/i.test(name) || /epub/.test(blob.type) ? 'epub' : null;
   if (!type) return toast('Formato no compatible: ' + name);
-  const ov = $('#overlay'); ov.hidden = false; $('#overlay-msg').textContent = 'Procesando ' + name + '…';
+  const ov = $('#overlay'); ov.hidden = false; $('#overlay-msg').textContent = (quiet ? 'Actualizando el libro (imágenes y formato)… ' : 'Procesando ') + name + '…';
   const prog = f => $('#overlay-bar').style.width = Math.round(f * 100) + '%';
   prog(0);
   try {
@@ -667,7 +667,7 @@ async function importFile(blob, name, existingId) {
     await DB.del('files', 'cover:' + id); // se vuelve a generar la portada
     saveLibrary(); renderLibrary();
     const counts = book.blocks.reduce((a, b) => (a[b.k] = (a[b.k] || 0) + 1, a), {});
-    toast(`Listo: ${book.chapters.length} capítulos, ${counts.code || 0} bloques de código, ${counts.table || 0} tablas y ${counts.img || 0} imágenes`, 4000);
+    if (!quiet) toast(`Listo: ${book.chapters.length} capítulos, ${counts.code || 0} bloques de código, ${counts.table || 0} tablas y ${counts.img || 0} imágenes`, 4000);
   } catch (e) {
     console.error(e); toast('Error al procesar ' + name + ': ' + e.message, 6000);
   } finally { ov.hidden = true; }
@@ -680,8 +680,14 @@ $('#file-input').addEventListener('change', async e => {
 
 // ---------------- Lector ----------------
 async function openBook(id) {
-  const book = await DB.get('books', id);
+  let book = await DB.get('books', id);
   if (!book) return toast('No se pudo abrir el libro');
+  const m0 = library.find(b => b.id === id);
+  if (m0 && m0.type === 'epub' && (book.pv || 0) < Parsers.PARSER_V) {
+    // libro importado con una versión anterior: se vuelve a procesar para traer imágenes y formato
+    const f = await DB.get('files', id);
+    if (f) { await importFile(f.blob, f.name, id, true); book = (await DB.get('books', id)) || book; }
+  }
   P.book = book; P.meta = library.find(b => b.id === id);
   P.units = computeUnits(book.blocks);
   const pr = bestProgress(id); P.bi = Math.min(pr.bi || 0, P.units.length - 1); P.si = pr.si || 0;
@@ -727,6 +733,7 @@ function blockHtml(i) {
   let inner;
   if (b.k === 'code') inner = `<pre>${esc(b.t)}</pre>`;
   else if (b.k === 'h') inner = `<h3>${esc(b.t)}</h3>`;
+  else if (b.h && b.k !== 'table') inner = b.h; // texto con cursivas, negritas y código (HTML limpio generado al importar)
   else if (b.k === 'img') inner = `<img class="fig" data-src="${esc(b.src)}" alt="${esc(b.t === 'image' ? '' : b.t)}" ${BOOKIMG.urls.has(b.src) ? `src="${BOOKIMG.urls.get(b.src)}"` : ''}>`;
   else if (b.k === 'table' && b.h) inner = `<div class="tbl">${b.h}</div>`;
   else inner = esc(b.t);
@@ -746,7 +753,7 @@ function renderPosition(forceScroll) {
     forceScroll = true;
   }
   const prev = $('#text .cur');
-  if (prev && +prev.dataset.i !== P.bi) { prev.classList.remove('cur'); prev.innerHTML = blockHtml(+prev.dataset.i).replace(/^<div[^>]*>|<\/div>$/g, ''); }
+  if (prev && +prev.dataset.i !== P.bi) { prev.classList.remove('cur'); delete prev.dataset.fmt; prev.innerHTML = blockHtml(+prev.dataset.i).replace(/^<div[^>]*>|<\/div>$/g, ''); }
   const el = $(`#text [data-i="${P.bi}"]`);
   if (el) {
     el.classList.add('cur');
@@ -755,8 +762,12 @@ function renderPosition(forceScroll) {
       const ss = sentencesOf(P.bi);
       // con la voz del teléfono (app) sólo se marca la frase si el motor informa por dónde va; si no, sólo el párrafo
       const syncS = settings.engine !== 'nativo' || P.rangeSeen;
-      const inner = ss.map((s, j) => `<span class="s${syncS && j === P.si ? ' on' : ''}" data-s="${j}">${esc(s)}</span>`).join(' ');
-      el.innerHTML = P.book.blocks[P.bi].k === 'h' ? `<h3>${inner}</h3>` : inner;
+      const b = P.book.blocks[P.bi];
+      delete el.dataset.fmt; if (window.CSS && CSS.highlights) CSS.highlights.delete('w');
+      if (!(b.h && b.k !== 'table' && wrapSentences(el, b.h, ss, syncS ? P.si : -1))) {
+        const inner = ss.map((s, j) => `<span class="s${syncS && j === P.si ? ' on' : ''}" data-s="${j}">${esc(s)}</span>`).join(' ');
+        el.innerHTML = b.k === 'h' ? `<h3>${inner}</h3>` : inner;
+      }
     }
     if (settings.follow || forceScroll) {
       const r = el.getBoundingClientRect();
@@ -849,13 +860,70 @@ function setRate(r) {
 $('#rate-down').onclick = () => setRate(settings.rate - 0.1);
 $('#rate-up').onclick = () => setRate(settings.rate + 0.1);
 
+// Marca cada frase dentro del HTML con formato (cursivas, código…) sin cambiar lo que se ve.
+// Devuelve false si alguna frase no se encuentra (p. ej. una regla cambió el texto): entonces se usa el texto simple.
+function wrapSentences(el, html, ss, cur) {
+  el.innerHTML = html;
+  const nodes = [], tw = document.createTreeWalker(el, NodeFilter.SHOW_TEXT);
+  let full = '', lastSpace = true;
+  for (let n; (n = tw.nextNode());) {
+    let t = n.nodeValue.replace(/\s+/g, ' ');
+    if (lastSpace && t.startsWith(' ')) t = t.slice(1);
+    if (n.nodeValue !== t) n.nodeValue = t;
+    if (!t) continue;
+    nodes.push({ n, start: full.length }); full += t; lastSpace = t.endsWith(' ');
+  }
+  const ranges = []; let from = 0;
+  for (let j = 0; j < ss.length; j++) {
+    const target = ss[j].replace(/\s+/g, ' ').trim();
+    const at = full.indexOf(target, from);
+    if (at < 0 || !target) { el.innerHTML = ''; return false; }
+    ranges.push([at, at + target.length, j]); from = at + target.length;
+  }
+  for (let r = ranges.length - 1; r >= 0; r--) {
+    const [a, z, j] = ranges[r];
+    for (let k = nodes.length - 1; k >= 0; k--) {
+      const { n, start } = nodes[k], end = start + n.nodeValue.length;
+      if (end <= a || start >= z) continue;
+      const s0 = Math.max(a, start) - start, s1 = Math.min(z, end) - start;
+      if (s1 < n.nodeValue.length) n.splitText(s1);
+      const mid = s0 > 0 ? n.splitText(s0) : n;
+      const sp = document.createElement('span'); sp.className = 's' + (j === cur ? ' on' : ''); sp.dataset.s = j;
+      mid.parentNode.insertBefore(sp, mid); sp.appendChild(mid);
+    }
+  }
+  el.dataset.fmt = '1';
+  return true;
+}
 function highlightWord(ci, len) {
+  const cur = $('#text .cur');
+  if (cur && cur.dataset.fmt) return highlightWordFmt(cur, ci, len);
   const span = $('#text .s.on'); if (!span || ci == null) return;
   const t = span.dataset.t || (span.dataset.t = span.textContent);
   if (!len) { const m = /^[^\s]+/.exec(t.slice(ci)); len = m ? m[0].length : 0; }
   if (!len) return;
   span.innerHTML = esc(t.slice(0, ci)) + '<mark class="w">' + esc(t.slice(ci, ci + len)) + '</mark>' + esc(t.slice(ci + len));
   if (settings.follow) { const w = span.querySelector('.w'), r = w.getBoundingClientRect(); if (r.top < 80 || r.bottom > innerHeight - 200) w.scrollIntoView({ block: 'center', behavior: 'smooth' }); }
+}
+
+// palabra que suena dentro de un párrafo con formato: se marca con la API de resaltado (no toca el HTML)
+function highlightWordFmt(cur, ci, len) {
+  if (ci == null || !window.CSS || !CSS.highlights || typeof Highlight === 'undefined') return;
+  const spans = [...cur.querySelectorAll('.s.on')]; if (!spans.length) return;
+  const text = spans.map(s => s.textContent).join('');
+  if (!len) { const m = /^[^\s]+/.exec(text.slice(ci)); len = m ? m[0].length : 0; }
+  if (!len) return;
+  let off = 0; const range = document.createRange(); let started = false;
+  for (const sp of spans) {
+    const tn = sp.firstChild, L = sp.textContent.length;
+    if (!tn) { off += L; continue; }
+    if (!started && ci < off + L) { range.setStart(tn, ci - off); started = true; }
+    if (started && ci + len <= off + L) { range.setEnd(tn, ci + len - off); break; }
+    off += L;
+  }
+  if (!started) return;
+  CSS.highlights.set('w', new Highlight(range));
+  if (settings.follow) { const r = range.getBoundingClientRect(); if (r.top < 80 || r.bottom > innerHeight - 200) cur.scrollIntoView({ block: 'center', behavior: 'smooth' }); }
 }
 
 // ---------------- Ajustes ----------------
