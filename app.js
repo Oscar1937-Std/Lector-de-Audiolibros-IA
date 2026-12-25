@@ -60,6 +60,20 @@ function toast(msg, ms = 2500) {
 function show(screen) { $$('.screen').forEach(s => s.hidden = s.id !== screen); window.scrollTo(0, 0); }
 const langKey = l => (l || 'en').toLowerCase().split(/[-_]/)[0];
 
+// Texto que recibe la voz (no cambia lo que se ve): comillas tipográficas a simples y
+// puntos o símbolos sueltos (p. ej. «cd .») dichos con palabras, para que la voz no corte la frase ni suene rara.
+const SYM_WORDS = { en: { '.': 'dot', '..': 'dot dot', '...': 'dot dot dot', '|': 'pipe', '>>': 'double greater than', '>': 'greater than', '<': 'less than', '&': 'and', '~': 'tilde', '*': 'star', '#': 'hash', '$': 'dollar', '/': 'slash', '\\': 'backslash' },
+  es: { '.': 'punto', '..': 'punto punto', '...': 'punto punto punto', '|': 'barra vertical', '>>': 'doble mayor que', '>': 'mayor que', '<': 'menor que', '&': 'y', '~': 'virgulilla', '*': 'asterisco', '#': 'numeral', '$': 'dólar', '/': 'diagonal', '\\': 'diagonal invertida' } };
+function ttsText(t) {
+  const w = SYM_WORDS[langKey(bookLang())] || SYM_WORDS.en;
+  t = t.replace(/[‘’‚‛′]/g, "'").replace(/[“”„‟″]/g, '"').replace(/[‐‑‒–]/g, '-').replace(/\s*[—―]\s*/g, ', ');
+  // guion con espacios = pausa de la frase («git - the stupid content tracker»), salvo entre números
+  t = t.replace(/(\D)\s+--?\s+/g, '$1, ');
+  // un símbolo rodeado de espacios no es puntuación de la frase: se dice su nombre
+  t = t.replace(/(^|\s)(\.{1,3}|\||>>|>|<|&|~|\*|#|\$|\/|\\)(?=\s|[,;:?!]|\.(?:\s|$)|$)/g, (m, sp, sym, off, str) =>
+    sym === '...' && off + m.length >= str.length ? m : sp + w[sym]);
+  return t.replace(/\s+/g, ' ').replace(/\s+([,;:.!?])(?=\s|$)/g, '$1').replace(/,(\s*,)+/g, ',').trim();
+}
 function splitSentences(t) {
   const raw = t.split(/(?<=[.!?…]["'”’)\]]*)\s+(?=\S)/);
   const out = [];
@@ -233,7 +247,7 @@ function sysEnqueue(id, n) {
   for (let k = 0; k < n && q.next; k++) {
     const pos = q.next, u = P.units[pos.bi], notice = u.type === 'notice';
     if (notice && studyMode()) { q.hold = pos; break; }
-    const ut = new SpeechSynthesisUtterance(sentencesOf(pos.bi)[pos.si]);
+    const ut = new SpeechSynthesisUtterance(ttsText(sentencesOf(pos.bi)[pos.si]));
     const v = pickVoice(bookLang(), settings.voices[langKey(bookLang())]);
     if (v) { ut.voice = v; ut.lang = v.lang; } else ut.lang = bookLang();
     ut.rate = settings.rate; ut.pitch = settings.pitch;
@@ -317,7 +331,7 @@ function posAfter(bi, si) {
 function iaItem(pos) {
   const u = P.units[pos.bi], notice = u.type === 'notice';
   const voice = iaVoiceFor(bookLang());
-  return { key: pos.bi + ':' + pos.si + ':' + voice, text: sentencesOf(pos.bi)[pos.si], voice };
+  return { key: pos.bi + ':' + pos.si + ':' + voice, text: ttsText(sentencesOf(pos.bi)[pos.si]), voice };
 }
 const IA_AHEAD = 14;
 async function iaPump() {
@@ -402,7 +416,7 @@ function nativeSpeak(startPaused) {
   P.nativeMap = new Map();
   let pos = start, chars = 0;
   while (pos && items.length < 1500 && chars < 600000) {
-    const ss = sentencesOf(pos.bi), bi = pos.bi;
+    const ss = sentencesOf(pos.bi).map(ttsText), bi = pos.bi;
     let si = pos.si;
     while (si < ss.length) {
       const first = si, offs = []; let text = '';
