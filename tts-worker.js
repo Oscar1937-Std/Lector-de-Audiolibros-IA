@@ -89,7 +89,16 @@ function wav(pcm, sampleRate) {
 
 async function synth(text, voiceId) {
   const { session, config } = await loadVoice(voiceId);
-  const ids = await phonemize(text, config.espeak.voice);
+  let ids = await phonemize(text, config.espeak.voice);
+  // Las voces Piper empiezan cada audio con una pequeña toma de aire que se "come" una vocal corta inicial
+  // (p. ej. la «A» de «A binary executable»). En esos casos se añade una pausa breve antes de la primera palabra.
+  const lead = /^\W*(a|an|i|o|e|y|u|á|é|ó)\b/i.test(text.trim());
+  if (lead) {
+    const map = config.phoneme_id_map || {}, pid = k => (map[k] && map[k][0] != null ? map[k][0] : null);
+    const comma = pid(',') ?? 8, space = pid(' ') ?? 3, pad = pid('_') ?? 0, bos = pid('^') ?? 1;
+    const at = ids[0] === bos ? (ids[1] === pad ? 2 : 1) : 0;
+    ids = ids.slice(0, at).concat([comma, pad, space, pad], ids.slice(at));
+  }
   const inf = config.inference || {};
   const feeds = {
     input: new ort.Tensor('int64', BigInt64Array.from(ids.map(BigInt)), [1, ids.length]),
@@ -100,8 +109,9 @@ async function synth(text, voiceId) {
   const out = await session.run(feeds);
   const pcm = (out.output || Object.values(out)[0]).data;
   // pequeño silencio al final para que las frases no se peguen
-  const sr = config.audio.sample_rate, pad = Math.round(sr * 0.04);
-  const full = new Float32Array(pcm.length + pad); full.set(pcm);
+  // y unos milisegundos de silencio al principio para que el reproductor no recorte el arranque
+  const sr = config.audio.sample_rate, pad = Math.round(sr * 0.04), head = lead ? Math.round(sr * 0.06) : 0;
+  const full = new Float32Array(head + pcm.length + pad); full.set(pcm, head);
   return { buf: wav(full, sr), seconds: full.length / sr };
 }
 
