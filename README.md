@@ -48,3 +48,16 @@ La versión APK usa el motor de voz del teléfono (por ejemplo SherpaTTS) desde 
 4. En ⚙ Ajustes: Motor de voz del teléfono → SherpaTTS, elige las voces y toca «Permitir uso en segundo plano».
 5. Huawei: Ajustes → Batería → Inicio de aplicaciones → Lector en voz → Gestionar manualmente (activa las 3 opciones).
 Las actualizaciones se instalan encima, sin perder la biblioteca.
+
+## Ver en la computadora (v0.10, sólo la app Android)
+Escuchas el EPUB en el teléfono y la computadora muestra el PDF del mismo libro con la frase y la palabra que suenan resaltadas.
+1. Teléfono y computadora en la misma red WiFi. En el lector toca 🖥 y activa «Enviar la lectura a la computadora».
+2. En el navegador de la computadora abre la dirección que aparece (p. ej. `http://192.168.1.50:8765`) y escribe el código.
+3. Elige el PDF del libro. Queda guardado en ese navegador y la próxima vez se abre solo.
+
+- La palabra exacta depende de que el motor de voz informe por dónde va (`onRangeStart`). Si no lo hace (SherpaTTS), se resalta el párrafo. Con la Voz IA la palabra es aproximada.
+- El PDF necesita texto (no escaneado) y ser de la misma edición que el EPUB.
+- Todo va por la red local, sin cifrar y sin servidores externos; el teléfono sólo envía el texto que se está leyendo, y sólo con el código.
+- Si no conecta: algunas redes de invitados, de oficina o VPN impiden que los equipos se vean entre sí.
+
+Archivos: `LinkServer.java` (servidor local), `Link.java` (encendido y WiFi), `pc.html` / `pc.js` (página) y `pc-align.js` (ubica el texto del EPUB en el PDF).

@@ -27,6 +27,7 @@
     <button id="btn-back" class="icon" title="Biblioteca">‹</button>
     <div class="titles"><div id="reader-title"></div><div id="chapter-name"></div></div>
     <button id="btn-lang" class="icon lang" title="Idioma de lectura de este libro">EN</button>
+    <button id="btn-link" class="icon" title="Ver en la computadora" hidden>🖥</button>
     <button id="btn-toc" class="icon" title="Capítulos">☰</button>
     <button id="btn-settings2" class="icon" title="Ajustes">⚙</button>
   </header>
@@ -51,6 +52,12 @@
     </div>
     <div class="row sleep-custom"><input id="sleep-custom" type="number" min="1" max="600" inputmode="numeric" placeholder="Otro"><span>minutos</span><button data-min="custom">Aplicar</button></div>
     <div class="row sleep-custom"><button data-min="chapter" class="grow">Al terminar este capítulo</button><button data-min="0" class="grow">Desactivar</button></div>
+  </div>
+  <div id="link" class="sheet short" hidden><div class="sheet-head"><b>Ver en la computadora</b><button id="link-close" class="icon">✕</button></div>
+    <div class="link-body">
+      <label class="check"><input id="link-on" type="checkbox"> Enviar la lectura a la computadora</label>
+      <div id="link-info"></div>
+    </div>
   </div>
   <div id="toc" class="sheet" hidden><div class="sheet-head"><b>Capítulos</b><button id="toc-close" class="icon">✕</button></div><ol id="toc-list"></ol></div>
 </section>
@@ -79,7 +86,7 @@
     <h2>Diagnóstico</h2>
     <p id="diag-ia" class="hint"></p>
     <p id="diag" class="hint"></p>
-    <p class="hint">Versión 0.9 · Los libros se guardan sólo en este teléfono.</p>
+    <p class="hint">Versión 0.10 · Los libros se guardan sólo en este teléfono.</p>
   </main>
 </section>
 

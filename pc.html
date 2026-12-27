@@ -1,0 +1,62 @@
+<!DOCTYPE html>
+<html lang="es">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Lectura en el PDF</title>
+<style>
+:root{--desk:#d9d6cf;--bar:#1d2733;--bar-fg:#f3f4f6;--mut:#aab4c0;--card:#fff;--fg:#1f2328;--sub:#59616b;--acc:#1f6feb;--line:#d5d1c8}
+@media (prefers-color-scheme:dark){:root{--desk:#22262b;--card:#2a3037;--fg:#e8eaed;--sub:#a9b2bc;--acc:#58a6ff;--line:#414952;--bar:#12171d}}
+*{box-sizing:border-box}[hidden]{display:none!important}
+body{margin:0;background:var(--desk);color:var(--fg);font:16px/1.5 system-ui,-apple-system,"Segoe UI",Roboto,sans-serif}
+button,input{font:inherit;color:inherit}
+:focus-visible{outline:3px solid var(--acc);outline-offset:2px}
+header{position:fixed;inset:0 0 auto;height:48px;z-index:5;display:flex;align-items:center;gap:14px;padding:0 16px;background:var(--bar);color:var(--bar-fg);font-size:14px}
+#title{flex:1;min-width:0;font-weight:600;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+#status{display:flex;align-items:center;gap:7px;color:var(--mut);white-space:nowrap}
+#status::before{content:"";width:9px;height:9px;border-radius:50%;background:#d9822b}
+#status.ok::before{background:#8b98a5}#status.play::before{background:#3fb950}
+#page{font-variant-numeric:tabular-nums;color:var(--mut);white-space:nowrap}
+header button{background:none;border:1px solid rgba(255,255,255,.28);border-radius:7px;height:30px;padding:0 10px;cursor:pointer;white-space:nowrap}
+header button:hover{background:rgba(255,255,255,.12)}
+.zoom{display:flex;gap:4px}.zoom button{width:32px;padding:0}
+#pages{padding:64px 16px 50vh;display:flex;flex-direction:column;align-items:center;gap:16px;min-width:max-content}
+.pg{position:relative;background:#fff;box-shadow:0 1px 4px rgba(0,0,0,.28);flex:none}
+.pg canvas{position:absolute;inset:0;width:100%;height:100%}
+.hl{position:absolute;mix-blend-mode:multiply;border-radius:2px;pointer-events:none}
+.hl.para{background:#fdf6d0}.hl.sent{background:#ffee9c}.hl.word{background:#ffb14a;border-radius:3px}.hl.code{background:#d5e8ff}
+#back{position:fixed;bottom:24px;left:50%;transform:translateX(-50%);z-index:6;background:var(--acc);color:#fff;border:0;border-radius:22px;padding:10px 20px;font-weight:600;cursor:pointer;box-shadow:0 3px 14px rgba(0,0,0,.3)}
+@media (prefers-color-scheme:dark){#back{color:#0b1622}}
+#note{position:fixed;bottom:24px;right:20px;z-index:6;max-width:330px;background:var(--card);border:1px solid var(--line);border-radius:10px;padding:10px 14px;font-size:14px}
+#panel{position:fixed;inset:48px 0 0;display:grid;place-items:center;padding:20px;z-index:4;background:var(--desk)}
+.box{width:min(440px,100%);background:var(--card);border-radius:14px;padding:28px 30px}
+.box h1{font-size:21px;line-height:1.3;margin:0 0 8px;text-wrap:balance;overflow-wrap:anywhere}.box p{margin:0 0 18px;color:var(--sub)}
+#code{width:100%;font:600 30px/1.2 ui-monospace,Consolas,Menlo,monospace;letter-spacing:.35em;text-align:center;padding:10px;border:1px solid var(--line);border-radius:9px;background:none}
+.main{display:block;width:100%;margin-top:14px;padding:11px;border:0;border-radius:9px;background:var(--acc);color:#fff;font-weight:600;text-align:center;cursor:pointer}
+@media (prefers-color-scheme:dark){.main{color:#0b1622}}
+.drag #panel{outline:3px dashed var(--acc);outline-offset:-14px}
+#err{color:#c2410c;margin:12px 0 0}@media (prefers-color-scheme:dark){#err{color:#ffa657}}
+</style>
+</head>
+<body>
+<header>
+  <div id="title">Lectura en el PDF</div>
+  <div id="page"></div>
+  <div class="zoom" id="zoom" hidden><button id="zout" title="Alejar" aria-label="Alejar">−</button><button id="zin" title="Acercar" aria-label="Acercar">+</button></div>
+  <button id="change" hidden>Cambiar PDF</button>
+  <div id="status" role="status">Sin conexión</div>
+</header>
+<main id="pages"></main>
+<div id="panel">
+  <form class="box" id="login"><h1>Conecta con tu teléfono</h1><p>Escribe el código de 4 números que aparece en la app, en 🖥 «Ver en la computadora».</p>
+    <input id="code" inputmode="numeric" autocomplete="off" maxlength="4" aria-label="Código"><button class="main">Conectar</button></form>
+  <div class="box" id="pick" hidden><h1 id="pick-title">Abre el PDF del libro</h1><p id="pick-text">Elige el PDF o arrástralo aquí. Se queda en esta computadora y la próxima vez se abre solo.</p>
+    <button class="main" id="choose" type="button">Elegir PDF</button><input id="file" type="file" accept=".pdf,application/pdf" hidden></div>
+  <p id="err" role="alert" hidden></p>
+</div>
+<button id="back" hidden>Volver a la lectura</button>
+<div id="note" hidden></div>
+<script src="pc-align.js"></script>
+<script src="pc.js"></script>
+</body>
+</html>

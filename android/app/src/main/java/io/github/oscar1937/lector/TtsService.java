@@ -97,10 +97,11 @@ public class TtsService extends Service {
         else if (change == AudioManager.AUDIOFOCUS_GAIN && resumeOnFocus) { resumeOnFocus = false; resumeReading(); }
     });
 
-    private static class Item { String key, text, lang, voice; int ch; boolean pause; }
+    private static class Item { String key, text, lang, voice, orig; int ch; boolean pause; JSONArray sentences; }
     private final List<Item> items = new ArrayList<>();
     private int idx, errors;
     private String bookId = "";
+    private int blockCount;
     private float rate = 1f, pitch = 1f;
     private long sleepAt;
     private int stopChapter = -1;
@@ -330,6 +331,7 @@ public class TtsService extends Service {
         Item it = items.get(idx);
         getSharedPreferences(PREFS, MODE_PRIVATE).edit().putString("pos_" + bookId, it.key).apply();
         Listener l = listener; if (l != null) l.onItemStart(it.key);
+        linkItem(idx);
         updateSession();
         if (playing) speakCurrent();
     }
@@ -341,7 +343,27 @@ public class TtsService extends Service {
         return c >= 0 && c < chapterTitles.size() ? chapterTitles.get(c) : bookTitle;
     }
 
+    /** Avisa a la computadora qué párrafo empieza; sale del servicio para que funcione con la pantalla apagada. */
+    private void linkItem(int i) {
+        if (!Link.isOn() || i < 0 || i >= items.size()) return;
+        try {
+            Item it = items.get(i);
+            boolean notice = !it.orig.isEmpty();
+            // lo que viene después ayuda a ubicar en el PDF los párrafos cortos o repetidos
+            StringBuilder after = new StringBuilder();
+            for (int k = i + 1; k < items.size() && k < i + 8 && after.length() < 400; k++)
+                after.append(' ').append(items.get(k).orig.isEmpty() ? items.get(k).text : items.get(k).orig);
+            JSONObject o = new JSONObject();
+            o.put("id", bookId).put("title", bookTitle).put("t", notice ? it.orig : it.text).put("notice", notice)
+                    .put("after", after.length() > 400 ? after.substring(0, 400) : after.toString());
+            if (it.sentences != null) o.put("q", it.sentences);
+            if (blockCount > 0) o.put("f", Integer.parseInt(it.key.split(":")[0]) / (double) blockCount);
+            Link.publish("para", o.toString());
+        } catch (Exception ignored) { }
+    }
+
     private void updateSession() {
+        Link.publish("state", "{\"playing\":" + playing + "}");
         long actions = PlaybackState.ACTION_PLAY | PlaybackState.ACTION_PAUSE | PlaybackState.ACTION_PLAY_PAUSE | PlaybackState.ACTION_STOP
                 | PlaybackState.ACTION_SKIP_TO_NEXT | PlaybackState.ACTION_SKIP_TO_PREVIOUS | PlaybackState.ACTION_FAST_FORWARD | PlaybackState.ACTION_REWIND;
         session.setPlaybackState(new PlaybackState.Builder().setActions(actions)
@@ -415,6 +437,7 @@ public class TtsService extends Service {
             pitch = (float) o.optDouble("pitch", 1);
             sleepAt = o.optLong("sleepAt", 0);
             stopChapter = o.optInt("stopChapter", -1);
+            blockCount = o.optInt("blocks", 0);
             bookTitle = o.optString("bookTitle", "");
             chapterTitles.clear();
             JSONArray ct = o.optJSONArray("chapters");
@@ -426,6 +449,7 @@ public class TtsService extends Service {
                 Item x = new Item();
                 x.key = it.getString("k"); x.text = it.getString("t");
                 x.lang = it.optString("l", "en"); x.voice = it.optString("v", ""); x.ch = it.optInt("c", 0); x.pause = it.optBoolean("p", false);
+                x.orig = it.optString("o", ""); x.sentences = it.optJSONArray("q");
                 items.add(x);
             }
             idx = 0;
@@ -444,6 +468,7 @@ public class TtsService extends Service {
         if (stopChapter >= 0 && it.ch != stopChapter) { finish("chapter"); return; }
         if (it.pause) {
             getSharedPreferences(PREFS, MODE_PRIVATE).edit().putString("pos_" + bookId, it.key).apply();
+            linkItem(idx);
             pauseReading();
             Listener l = listener; if (l != null) l.onHold(it.key);
             return;
@@ -463,6 +488,7 @@ public class TtsService extends Service {
             Item it = items.get(i);
             getSharedPreferences(PREFS, MODE_PRIVATE).edit().putString("pos_" + bookId, it.key).apply();
             Listener l = listener; if (l != null) l.onItemStart(it.key);
+            linkItem(i);
             main.post(() -> updateSession());
         }
         @Override public void onDone(String id) {
@@ -482,6 +508,7 @@ public class TtsService extends Service {
         @Override public void onRangeStart(String id, int start, int end, int frame) {
             int i = parse(id); if (i < 0 || i >= items.size() || seqOf(id) != seq) return;
             Listener l = listener; if (l != null) l.onRange(items.get(i).key, start, end);
+            Link.publish("word", "{\"s\":" + start + ",\"e\":" + end + "}");
         }
     };
 
@@ -494,6 +521,7 @@ public class TtsService extends Service {
         boolean was = playing || active;
         ext = false;
         playing = false; active = false; seq++;
+        Link.publish("state", "{\"playing\":false}");
         if (tts != null) tts.stop();
         if (wake != null && wake.isHeld()) wake.release();
         setNoisy(false);

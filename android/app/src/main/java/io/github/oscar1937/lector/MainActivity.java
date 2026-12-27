@@ -191,6 +191,11 @@ public class MainActivity extends Activity implements TtsService.Listener {
         @JavascriptInterface public void preview(String text, String lang, String voice, float rate, float pitch) {
             TtsService.preview(MainActivity.this, text, lang, voice, rate, pitch);
         }
+        // «Ver en la computadora»
+        @JavascriptInterface public String linkStart() { return Link.start(MainActivity.this); }
+        @JavascriptInterface public void linkStop() { Link.stop(); }
+        @JavascriptInterface public String linkInfo() { return Link.info(MainActivity.this); }
+        @JavascriptInterface public void linkPublish(String event, String json) { Link.publish(event, json); }
         @JavascriptInterface public void openTtsSettings() {
             try { startActivity(new Intent("com.android.settings.TTS_SETTINGS")); }
             catch (Exception e) { startActivity(new Intent(Settings.ACTION_SETTINGS)); }
