@@ -120,3 +120,5 @@ button.icon.lang{font-size:.8em;font-weight:700;border:1.5px solid rgba(255,255,
 .blk.k-code .badge{display:inline-block;margin-bottom:.3em}
 .blk.k-cap{font-size:.88em;color:var(--mut);font-style:italic;text-align:center;margin-top:-.4em}
 ::highlight(w){background-color:#f59e0b;color:#000}
+.link-body{padding:.6em 1.1em 1.4em}.link-url,.link-code{font:600 1.15em/1.4 ui-monospace,Menlo,Consolas,monospace;user-select:all}.link-url{background:var(--bg);border-radius:8px;padding:.45em .6em;margin:.3em 0;overflow-wrap:anywhere}.link-code{letter-spacing:.15em}
+#btn-link.on{background:rgba(255,255,255,.18)}

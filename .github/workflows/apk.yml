@@ -3,6 +3,7 @@ name: Compilar APK
 on:
   push:
     branches: [main]
+  pull_request: # sólo comprueba que compila, no publica
   workflow_dispatch:
 
 permissions:
@@ -26,7 +27,7 @@ jobs:
       - name: Copiar la app web dentro del APK
         run: |
           mkdir -p android/app/src/main/assets/www
-          cp -r index.html app.js parsers.js style.css manifest.json tts-worker.js icon-192.png icon-512.png lib android/app/src/main/assets/www/
+          cp -r index.html pc.html pc.js pc-align.js app.js parsers.js style.css manifest.json tts-worker.js icon-192.png icon-512.png lib android/app/src/main/assets/www/
 
       - name: Compilar
         working-directory: android
@@ -36,6 +37,7 @@ jobs:
         run: cp android/app/build/outputs/apk/release/app-release.apk lector-en-voz.apk
 
       - name: Publicar versión
+        if: github.event_name != 'pull_request'
         uses: softprops/action-gh-release@v2
         with:
           tag_name: apk-${{ github.run_number }}

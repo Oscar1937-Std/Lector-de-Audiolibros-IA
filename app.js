@@ -424,7 +424,8 @@ function nativeSpeak(startPaused) {
       const key = bi + ':' + first;
       P.nativeMap.set(key, { bi, first, offs });
       const item = { k: key, t: text, l: lang, v: voice, c: chapterOf(bi) };
-      if (studyMode() && P.units[bi].type === 'notice') item.p = true;
+      if (P.units[bi].type === 'notice') { item.o = blockSource(bi); if (studyMode()) item.p = true; } // o: lo que hay en el libro, para ubicarlo en el PDF
+      else if (offs.length > 1) item.q = offs;
       items.push(item);
       chars += text.length;
     }
@@ -432,7 +433,7 @@ function nativeSpeak(startPaused) {
   }
   P.nativeLastKey = items.length ? items[items.length - 1].k : '';
   P.nativeMore = !!pos;
-  AndroidTTS.play(JSON.stringify({ bookId: P.meta.id, bookTitle: P.book.title, chapters: P.book.chapters.map(c => c.title), startPaused: !!startPaused, items, rate: settings.rate, pitch: settings.pitch, sleepAt: P.sleepAt || 0, stopChapter: P.sleepChapter >= 0 ? P.sleepChapter : -1 }));
+  AndroidTTS.play(JSON.stringify({ bookId: P.meta.id, bookTitle: P.book.title, chapters: P.book.chapters.map(c => c.title), startPaused: !!startPaused, blocks: P.units.length, items, rate: settings.rate, pitch: settings.pitch, sleepAt: P.sleepAt || 0, stopChapter: P.sleepChapter >= 0 ? P.sleepChapter : -1 }));
 }
 window.__native = {
   onMedia(cmd) {
@@ -789,6 +790,7 @@ function renderPosition(forceScroll) {
     }
   }
   $('#seek').value = P.bi;
+  linkPara();
   hydrateImages().catch(e => console.warn('img', e));
   const pct = Math.round(100 * P.bi / Math.max(1, P.units.length - 1));
   $('#pos').textContent = `${pct}% · cap. ${c + 1}/${ch.length}`;
@@ -799,6 +801,53 @@ function openViewer(src) {
     v.querySelector('#viewer-close').onclick = () => v.hidden = true;
     v.querySelector('img').onclick = e => e.target.classList.toggle('zoom'); }
   const im = v.querySelector('img'); im.src = src; im.classList.remove('zoom'); v.hidden = false;
+}
+// ---------------- Ver en la computadora ----------------
+// El servicio de Android sirve una página en el WiFi local que resalta la lectura sobre el PDF.
+// Con la voz del teléfono sonando, el propio servicio avisa por dónde va; en los demás casos avisa la página.
+const LINK = { sent: '', on: false };
+const linkable = NATIVE && !!AndroidTTS.linkStart;
+const blockSource = bi => P.book.blocks[bi].t.slice(0, 1500);
+function linkPara() {
+  if (!LINK.on || !P.book || !P.meta || (settings.engine === 'nativo' && P.playing)) return;
+  const at = normPos(P.bi, 0); if (!at) return; // en una imagen o portada cuenta lo siguiente que se leerá
+  const bi = at.bi, u = P.units[bi], key = P.meta.id + ':' + bi; if (key === LINK.sent) return;
+  LINK.sent = key;
+  const text = i => P.units[i].type === 'say' ? sentencesOf(i).join(' ') : blockSource(i);
+  let after = '';
+  for (let i = bi + 1; i < P.units.length && i < bi + 8 && after.length < 400; i++) if (P.units[i].type !== 'skip') after += ' ' + text(i);
+  const q = []; if (u.type === 'say') { let n = 0; for (const s of sentencesOf(bi)) { q.push(n); n += s.length + 1; } }
+  AndroidTTS.linkPublish('para', JSON.stringify({ id: P.meta.id, title: P.book.title, t: text(bi), notice: u.type === 'notice', after: after.slice(0, 400), q, f: bi / P.units.length }));
+}
+function linkWord(ci, len) {
+  if (!LINK.on || ci == null || settings.engine === 'nativo' || !P.book || P.units[P.bi].type !== 'say') return;
+  const ss = sentencesOf(P.bi); let s = ci; for (let j = 0; j < P.si; j++) s += ss[j].length + 1;
+  AndroidTTS.linkPublish('word', JSON.stringify({ s, e: s + (len || 1) }));
+}
+function linkSet(on) {
+  if (!linkable) return;
+  let info = { on: false };
+  if (on) { try { info = JSON.parse(AndroidTTS.linkStart()); } catch (e) {} if (!info.on) toast('No se pudo abrir la conexión con la computadora', 5000); }
+  else AndroidTTS.linkStop();
+  LINK.on = info.on; LINK.sent = ''; settings.link = on; saveSettings();
+  $('#btn-link').classList.toggle('on', LINK.on);
+  linkPara();
+}
+function renderLink() {
+  $('#link-on').checked = LINK.on;
+  if (!LINK.on) { $('#link-info').innerHTML = '<p class="hint">Escuchas el libro en el teléfono y en la computadora ves el PDF con la palabra que suena resaltada. Los dos deben estar en la misma red WiFi.</p>'; return; }
+  let info = {}; try { info = JSON.parse(AndroidTTS.linkInfo()); } catch (e) {}
+  const urls = info.urls || [];
+  $('#link-info').innerHTML = (urls.length ? `<p>1. En el navegador de la computadora abre:</p>${urls.map(u => `<p class="link-url">${esc(u)}</p>`).join('')}
+    <p>2. Escribe este código: <b class="link-code">${esc(info.code || '')}</b></p><p>3. Elige allí el PDF de este libro.</p>` : '<p class="warn">El teléfono no está conectado a una red WiFi.</p>') +
+    `<p class="hint">${info.clients ? '✓ Computadora conectada' : 'Esperando a la computadora…'}</p>`;
+}
+if (linkable) {
+  $('#btn-link').hidden = false;
+  $('#btn-link').onclick = () => { renderLink(); $('#link').hidden = false; clearInterval(LINK.t); LINK.t = setInterval(renderLink, 2000); };
+  $('#link-close').onclick = () => { $('#link').hidden = true; clearInterval(LINK.t); };
+  $('#link-on').onchange = e => { linkSet(e.target.checked); renderLink(); };
+  if (settings.link) linkSet(true);
 }
 function updatePlayBtn() {
   $('#btn-play').textContent = P.playing ? '⏸' : '▶';
@@ -910,6 +959,7 @@ function wrapSentences(el, html, ss, cur) {
   return true;
 }
 function highlightWord(ci, len) {
+  linkWord(ci, len);
   const cur = $('#text .cur');
   if (cur && cur.dataset.fmt) return highlightWordFmt(cur, ci, len);
   const span = $('#text .s.on'); if (!span || ci == null) return;
