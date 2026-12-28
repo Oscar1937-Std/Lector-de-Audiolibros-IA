@@ -106,6 +106,13 @@ public class TtsService extends Service {
     private long sleepAt;
     private int stopChapter = -1;
     private String lastVoiceSet = null;
+    // El teléfono puede cerrar el motor de voz mientras la lectura está en pausa (p. ej. al revisar un código).
+    // Desde entonces speak() devuelve ERROR y no avisa de nada más: hay que volver a conectar con el motor.
+    private static final int MAX_REVIVES = 3;
+    private static final long WATCH_MS = 4000;
+    private boolean ttsFailed;
+    private int ttsGen, revives, quiet;
+    private final Runnable watch = this::checkEngine;
 
     // ---------------- utilidades estáticas usadas por la página ----------------
     static String enginePref(Context c) { return c.getSharedPreferences(PREFS, MODE_PRIVATE).getString("engine", null); }
@@ -299,6 +306,7 @@ public class TtsService extends Service {
         if (ext) { if (active && playing) media("pause"); return; }
         if (!active || !playing) return;
         playing = false; seq++;
+        main.removeCallbacks(watch);
         if (tts != null) tts.stop();
         if (wake.isHeld()) wake.release();
         setNoisy(false);
@@ -313,13 +321,15 @@ public class TtsService extends Service {
         if (idx < items.size() && items.get(idx).pause) idx++;
         if (idx >= items.size()) { finish("end"); return; }
         requestFocus();
-        playing = true; errors = 0;
+        playing = true; errors = 0; revives = 0;
         wake.acquire(12 * 60 * 60 * 1000L);
         setNoisy(true);
         session.setActive(true);
         silenceOn();
         updateSession();
         Listener l = listener; if (l != null) l.onState(true);
+        main.removeCallbacks(watch);
+        main.postDelayed(watch, WATCH_MS);
         speakCurrent();
     }
     void skip(int dir) {
@@ -381,14 +391,35 @@ public class TtsService extends Service {
 
     private void recreateTts() {
         if (tts != null) tts.shutdown();
-        ttsReady = false; lastVoiceSet = null;
+        ttsReady = false; ttsFailed = false; lastVoiceSet = null; quiet = 0;
+        final int gen = ++ttsGen;
         tts = new TextToSpeech(getApplicationContext(), status -> main.post(() -> {
+            if (gen != ttsGen) return; // respuesta de un motor que ya se reemplazó
             ttsReady = status == TextToSpeech.SUCCESS;
-            if (!ttsReady) { if (!ext) finish("engine"); return; }
+            ttsFailed = !ttsReady;
+            if (!ttsReady) { if (playing && !ext) reviveEngine(); return; }
             tts.setOnUtteranceProgressListener(progress);
             tts.setAudioAttributes(new AudioAttributes.Builder().setUsage(AudioAttributes.USAGE_MEDIA).setContentType(AudioAttributes.CONTENT_TYPE_SPEECH).build());
             if (playing) speakCurrent();
         }), enginePref(this));
+    }
+
+    /** El motor de voz dejó de responder: se conecta de nuevo y se repite el párrafo actual. */
+    private void reviveEngine() {
+        if (!playing || ext) return;
+        if (++revives > MAX_REVIVES) { finish("engine"); return; }
+        final int sq = ++seq; // lo que aún diga el motor anterior ya no cuenta
+        if (revives == 1) recreateTts();
+        else main.postDelayed(() -> { if (playing && !ext && sq == seq) recreateTts(); }, 1500);
+    }
+
+    /** Mientras se lee, comprueba que el motor siga hablando; si se cerró a mitad de un párrafo no llega ningún aviso. */
+    private void checkEngine() {
+        if (!playing || ext) return;
+        main.postDelayed(watch, WATCH_MS);
+        if (ttsReady && tts.isSpeaking()) { quiet = 0; return; }
+        // arrancar el motor puede tardar; una vez listo, dos silencios seguidos bastan
+        if (++quiet >= (ttsReady ? 2 : 4)) { quiet = 0; reviveEngine(); }
     }
 
     @Override public int onStartCommand(Intent intent, int flags, int startId) {
@@ -461,7 +492,8 @@ public class TtsService extends Service {
     }
 
     private void speakCurrent() {
-        if (ext || !playing || !ttsReady) return;
+        if (ext || !playing) return;
+        if (!ttsReady) { if (ttsFailed) reviveEngine(); return; }
         if (idx >= items.size()) { finish("end"); return; }
         if (sleepAt > 0 && System.currentTimeMillis() >= sleepAt) { finish("sleep"); return; }
         Item it = items.get(idx);
@@ -479,7 +511,8 @@ public class TtsService extends Service {
         tts.setPitch(pitch);
         Bundle params = new Bundle();
         params.putFloat(TextToSpeech.Engine.KEY_PARAM_VOLUME, 1f);
-        tts.speak(it.text, TextToSpeech.QUEUE_FLUSH, params, idx + "#" + seq);
+        quiet = 0;
+        if (tts.speak(it.text, TextToSpeech.QUEUE_FLUSH, params, idx + "#" + seq) != TextToSpeech.SUCCESS) reviveEngine();
     }
 
     private final UtteranceProgressListener progress = new UtteranceProgressListener() {
@@ -493,7 +526,7 @@ public class TtsService extends Service {
         }
         @Override public void onDone(String id) {
             int i = parse(id), sq = seqOf(id);
-            main.post(() -> { if (i == idx && sq == seq && playing) { errors = 0; idx++; speakCurrent(); } });
+            main.post(() -> { if (i == idx && sq == seq && playing) { errors = 0; revives = 0; idx++; speakCurrent(); } });
         }
         @Override public void onError(String id) { onError(id, -1); }
         @Override public void onError(String id, int code) {
@@ -521,6 +554,7 @@ public class TtsService extends Service {
         boolean was = playing || active;
         ext = false;
         playing = false; active = false; seq++;
+        main.removeCallbacks(watch);
         Link.publish("state", "{\"playing\":false}");
         if (tts != null) tts.stop();
         if (wake != null && wake.isHeld()) wake.release();
@@ -574,7 +608,8 @@ public class TtsService extends Service {
     }
 
     @Override public void onDestroy() {
-        playing = false;
+        playing = false; ttsGen++;
+        main.removeCallbacks(watch);
         if (tts != null) tts.shutdown();
         if (wake != null && wake.isHeld()) wake.release();
         setNoisy(false);
