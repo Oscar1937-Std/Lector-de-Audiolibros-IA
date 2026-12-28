@@ -33,6 +33,7 @@ class LinkServer {
         FILES.put("/", "pc.html");
         FILES.put("/pc.js", "pc.js");
         FILES.put("/pc-align.js", "pc-align.js");
+        FILES.put("/pc-copy.js", "pc-copy.js");
         FILES.put("/lib/pdf.min.mjs", "lib/pdf.min.mjs");
         FILES.put("/lib/pdf.worker.min.mjs", "lib/pdf.worker.min.mjs");
         FILES.put("/favicon.ico", "icon-192.png");
