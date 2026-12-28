@@ -246,7 +246,7 @@ function sysEnqueue(id, n) {
   const q = P.sysQ; if (!q || q.id !== id || P.uid !== id) return;
   for (let k = 0; k < n && q.next; k++) {
     const pos = q.next, u = P.units[pos.bi], notice = u.type === 'notice';
-    if (notice && studyMode()) { q.hold = pos; break; }
+    if (notice && studyMode()) { q.hold = pos; if (!q.pending) studyHold(pos.bi); break; } // sin nada en cola, ningún onend avisaría
     const ut = new SpeechSynthesisUtterance(ttsText(sentencesOf(pos.bi)[pos.si]));
     const v = pickVoice(bookLang(), settings.voices[langKey(bookLang())]);
     if (v) { ut.voice = v; ut.lang = v.lang; } else ut.lang = bookLang();
@@ -415,7 +415,8 @@ function nativeSpeak(startPaused) {
   const items = [], lang = bookLang(), voice = settings.nativeVoices[langKey(lang)] || '';
   P.nativeMap = new Map();
   let pos = start, chars = 0;
-  while (pos && items.length < 1500 && chars < 600000) {
+  // la tanda no termina en una pausa de estudio: al continuar desde los audífonos no quedaría nada que leer
+  while (pos && ((items.length < 1500 && chars < 600000) || items[items.length - 1].p)) {
     const ss = sentencesOf(pos.bi).map(ttsText), bi = pos.bi;
     let si = pos.si;
     while (si < ss.length) {
