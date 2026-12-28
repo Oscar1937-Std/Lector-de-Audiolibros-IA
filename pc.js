@@ -123,7 +123,7 @@ async function loadPdf(blob, save) {
 
 // ---------------- Dibujar páginas ----------------
 const fit = pg => Math.min(1.9, Math.max(0.6, (document.documentElement.clientWidth - 48) / pg.w)) * 0.82 * V.zoom;
-function size(pg) { const s = fit(pg); pg.el.style.width = pg.w * s + 'px'; pg.el.style.height = pg.h * s + 'px'; }
+function size(pg) { const s = fit(pg); pg.el.style.width = pg.w * s + 'px'; pg.el.style.height = pg.h * s + 'px'; pg.el.style.setProperty('--scale-factor', s); }
 async function render(pg) {
   if (pg.canvas || pg.job) return;
   const job = pg.job = {}, doc = V.doc;
@@ -135,10 +135,12 @@ async function render(pg) {
     if (pg.job !== job) return;
     if (pg.old) { pg.old.remove(); pg.old = null; }
     pg.el.prepend(c); pg.canvas = c;
+    addText(pg).catch(e => console.warn('texto', e));
   } catch (e) { if (e && e.name !== 'RenderingCancelledException') console.warn('página', pg.p + 1, e); }
   finally { if (pg.job === job) pg.job = null; }
 }
 function release(pg, keep) {
+  if (!keep && pg.text) { pg.text.remove(); pg.text = null; }
   if (pg.job) { const t = pg.job.task; pg.job = null; if (t) t.cancel(); }
   if (pg.old) { pg.old.remove(); pg.old = null; }
   if (pg.canvas) { if (keep) pg.old = pg.canvas; else pg.canvas.remove(); pg.canvas = null; }
@@ -155,6 +157,52 @@ function setZoom(z) { V.zoom = Math.round(Math.max(0.5, Math.min(3, z)) * 100) /
 $('#zin').onclick = () => setZoom(V.zoom * 1.12); $('#zout').onclick = () => setZoom(V.zoom / 1.12);
 let rs, lastW = innerWidth; addEventListener('resize', () => { if (innerWidth === lastW) return; lastW = innerWidth; clearTimeout(rs); rs = setTimeout(relayout, 150); });
 
+// ---------------- Seleccionar y copiar texto ----------------
+async function addText(pg) {
+  if (pg.text) return;
+  const box = pg.text = document.createElement('div'); box.className = 'txt';
+  const geo = await geometry(pg), layer = new pdfjs.TextLayer({ textContentSource: geo.tc, container: box, viewport: geo.vp });
+  await layer.render(); if (pg.text !== box) return;
+  layer.textDivs.forEach((d, i) => { d._it = geo.items[i]; });
+  box._geo = geo;
+  const eoc = document.createElement('div'); eoc.className = 'eoc'; box.append(eoc);
+  pg.el.append(box);
+}
+// Mientras se arrastra, «eoc» tapa los huecos entre líneas junto al punto de la selección:
+// sin esto el navegador selecciona de golpe hasta el final de la página.
+let dragging = false, lastRange = null;
+addEventListener('pointerdown', e => { const t = e.target.closest && e.target.closest('.txt'); if (t && e.button === 0) { dragging = true; t.classList.add('sel'); } });
+function endDrag() { dragging = false; lastRange = null; document.querySelectorAll('.txt.sel').forEach(t => { t.classList.remove('sel'); const e = t.querySelector('.eoc'); if (e) { t.append(e); e.style.cssText = ''; } }); }
+addEventListener('pointerup', endDrag); addEventListener('pointercancel', endDrag); addEventListener('blur', endDrag);
+document.addEventListener('selectionchange', () => {
+  const sel = getSelection(); if (!dragging || !sel.rangeCount || sel.isCollapsed) return;
+  const r = sel.getRangeAt(0);
+  free(); // si la página se moviera sola a media selección, se perdería el sitio
+  document.querySelectorAll('.txt').forEach(t => t.classList.toggle('sel', r.intersectsNode(t)));
+  const start = lastRange && r.compareBoundaryPoints(Range.END_TO_END, lastRange) === 0 && r.compareBoundaryPoints(Range.START_TO_START, lastRange) !== 0;
+  let at = start ? r.startContainer : r.endContainer; if (at.nodeType === 3) at = at.parentNode;
+  if (!start && r.endOffset === 0) { while (at && !at.previousSibling && !at.classList.contains('txt')) at = at.parentNode; at = at && at.previousSibling || at; }
+  const box = at && at.nodeType === 1 && at.parentElement && at.parentElement.closest('.txt'), e = box && box.querySelector('.eoc');
+  if (e && at !== e && at.parentNode === e.parentNode) { e.style.width = box.clientWidth + 'px'; e.style.height = box.clientHeight + 'px'; box.insertBefore(e, start ? at : at.nextSibling); }
+  lastRange = r.cloneRange();
+});
+document.addEventListener('copy', e => {
+  const sel = getSelection(); if (!sel.rangeCount || sel.isCollapsed || !e.clipboardData) return;
+  const r = sel.getRangeAt(0), pages = [];
+  for (const box of document.querySelectorAll('.txt')) {
+    if (!box._geo || !r.intersectsNode(box)) continue;
+    const parts = [];
+    for (const d of box.querySelectorAll('span')) {
+      const it = d._it, n = d.firstChild; if (!it || !n || !r.intersectsNode(n)) continue;
+      const a = r.startContainer === n ? r.startOffset : 0, z = r.endContainer === n ? r.endOffset : n.length;
+      if (z > a) parts.push({ it, a, z, adv: advances(box._geo, it), mono: box._geo.mono[it.fontName] });
+    }
+    if (parts.length) pages.push(Copy.layout(parts, box._geo.items, box._geo.mono));
+  }
+  if (!pages.length) return;
+  e.clipboardData.setData('text/plain', Copy.text(pages)); e.preventDefault();
+});
+
 // ---------------- Dónde está cada letra en la página ----------------
 /* pdf.js da la caja de cada trozo de texto, pero no la de cada letra. El ancho real de cada letra
    sale de las órdenes de dibujo; lo que sobra en líneas justificadas se reparte entre los espacios. */
@@ -168,7 +216,12 @@ async function geometry(pg) {
       if (fn === pdfjs.OPS.setFont) font = fonts[ops.argsArray[i][0]] = fonts[ops.argsArray[i][0]] || {};
       else if (fn === pdfjs.OPS.showText) for (const g of ops.argsArray[i][0]) if (g && g.unicode) font[g.unicode] = g.width;
     });
-    return { vp, items: tc.items.filter(i => i.str !== undefined), fonts };
+    const mono = {};
+    for (const n in tc.styles) {
+      let name = ''; try { name = (page.commonObjs.get(n) || {}).name || ''; } catch (e) {}
+      mono[n] = tc.styles[n].fontFamily === 'monospace' || /mono|courier|consol|menlo|typewriter|inconsolata|sourcecode/i.test(name);
+    }
+    return { vp, tc, items: tc.items.filter(i => i.str !== undefined), fonts, mono };
   })();
 }
 function advances(geo, it) {

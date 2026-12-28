@@ -59,5 +59,6 @@ Escuchas el EPUB en el teléfono y la computadora muestra el PDF del mismo libro
 - El PDF necesita texto (no escaneado) y ser de la misma edición que el EPUB.
 - Todo va por la red local, sin cifrar y sin servidores externos; el teléfono sólo envía el texto que se está leyendo, y sólo con el código.
 - Si no conecta: algunas redes de invitados, de oficina o VPN impiden que los equipos se vean entre sí.
+- El texto del PDF se puede seleccionar y copiar; el código conserva líneas y sangrías, y se quitan los números de línea del margen.
 
-Archivos: `LinkServer.java` (servidor local), `Link.java` (encendido y WiFi), `pc.html` / `pc.js` (página) y `pc-align.js` (ubica el texto del EPUB en el PDF).
+Archivos: `LinkServer.java` (servidor local), `Link.java` (encendido y WiFi), `pc.html` / `pc.js` (página) y `pc-align.js` (ubica el texto del EPUB en el PDF) y `pc-copy.js` (texto copiado).
