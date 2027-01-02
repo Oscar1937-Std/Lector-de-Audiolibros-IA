@@ -547,8 +547,9 @@ function renderFolders() {
 let currentStatus = LS.get('status', '');
 const STATUS = [['', 'Todos'], ['reading', '📖 Leyendo'], ['next', '📌 Próximos a leer'], ['new', 'Sin empezar'], ['fav', '★ Favoritos']];
 function statusOf(m) {
-  const pr = progressOf(m.id);
-  return (pr.bi > 0 || m.lastRead) ? 'reading' : 'new';
+  // abrirlo sin avanzar no cuenta como empezado
+  const pr = m.lastRead ? bestProgress(m.id) : progressOf(m.id);
+  return (pr.bi > 0 || pr.si > 0) ? 'reading' : 'new';
 }
 function matchStatus(m) {
   if (!currentStatus) return true;
@@ -583,7 +584,7 @@ function renderLibrary() {
     const pr = progressOf(m.id); const pct = m.blocks ? Math.round(100 * pr.bi / Math.max(1, m.blocks - 1)) : 0;
     return `<div class="book" data-id="${m.id}">
       <div class="book-main" data-act="open"><div class="cover" data-cover="${m.id}"><span>${m.type.toUpperCase()}</span></div>
-        <div class="book-info"><div class="book-title">${esc(m.title)}</div><div class="book-sub">${pct}% · ${m.lastRead ? 'leído ' + new Date(m.lastRead).toLocaleDateString() : 'sin empezar'}${m.folder && !currentFolder ? ' · 📁 ' + esc(m.folder) : ''}</div>
+        <div class="book-info"><div class="book-title">${esc(m.title)}</div><div class="book-sub">${pct}% · ${m.lastRead && statusOf(m) === 'reading' ? 'leído ' + new Date(m.lastRead).toLocaleDateString() : 'sin empezar'}${m.folder && !currentFolder ? ' · 📁 ' + esc(m.folder) : ''}</div>
         <div class="bar"><i style="width:${pct}%"></i></div>
         <div class="tags"><button class="tag${m.fav ? ' on' : ''}" data-act="fav">${m.fav ? '★' : '☆'} Favorito</button><button class="tag${m.next ? ' on' : ''}" data-act="next">📌 Próximo</button></div></div></div>
       <div class="book-actions"><button data-act="move" title="Mover a carpeta">📁</button><button data-act="reparse" title="Volver a procesar">⟳</button><button data-act="del" title="Eliminar">🗑</button></div></div>`;
@@ -718,13 +719,25 @@ async function importIncoming(it) {
   }
   return importFile(new Blob([raw], { type: type === 'pdf' ? 'application/pdf' : 'application/epub+zip' }), name);
 }
+// va a la biblioteca con el libro a la vista, sin abrirlo ni marcarlo como empezado
+function showInLibrary(id) {
+  const m = library.find(b => b.id === id);
+  if (P.book) saveProgress();
+  if (!matchStatus(m)) { currentStatus = ''; LS.set('status', ''); }
+  if (currentFolder && (m.folder || '') !== (currentFolder === OTROS ? '' : currentFolder)) { currentFolder = ''; LS.set('folder', ''); }
+  searchText = ''; $('#search').value = ''; $('#search-row').hidden = true;
+  if (location.hash) history.replaceState(null, '', location.pathname);
+  route();
+  const el = document.querySelector(`.book[data-id="${id}"]`);
+  if (el) { el.scrollIntoView({ block: 'center' }); el.animate([{ outline: '3px solid #4da3ff' }, { outline: '3px solid transparent' }], 2500); }
+}
 let incomingBusy = false;
 async function checkIncoming() {
   if (!NATIVE || !AndroidTTS.takeIncoming || incomingBusy) return;
   incomingBusy = true;
   try {
     for (let items; (items = JSON.parse(AndroidTTS.takeIncoming())).length;) {
-      if (P.playing) pause();
+      const before = new Set(library.map(b => b.id));
       if (navigator.storage && navigator.storage.persist) navigator.storage.persist().catch(() => {});
       let id;
       for (const it of items) {
@@ -733,10 +746,8 @@ async function checkIncoming() {
         finally { AndroidTTS.incomingDone(it.id); }
       }
       if (!id) continue;
-      if (P.playing) pause();
-      if (P.book) saveProgress();
-      if (items.length === 1) await openBook(id); // un solo libro: directo al lector
-      else if (location.hash) location.hash = ''; else route();
+      if (items.length === 1) toast('«' + library.find(b => b.id === id).title + '» ' + (before.has(id) ? 'ya estaba en tu biblioteca' : 'se añadió a tu biblioteca'), 4000);
+      if (!P.playing) showInLibrary(id); // si está sonando otro libro, no se interrumpe
     }
   } finally { incomingBusy = false; }
 }

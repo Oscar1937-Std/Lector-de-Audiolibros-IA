@@ -50,7 +50,7 @@ La versión APK usa el motor de voz del teléfono (por ejemplo SherpaTTS) desde 
 Las actualizaciones se instalan encima, sin perder la biblioteca.
 
 ## Abrir libros desde WhatsApp (v0.11, sólo la app Android)
-Toca un PDF o EPUB en WhatsApp (o en Archivos, correo…) y elige «Lector personalizado» en «Abrir con»: se añade a la biblioteca y se abre. Si ya lo tenías, se abre donde te quedaste. También sirve «Compartir», con uno o varios libros.
+Toca un PDF o EPUB en WhatsApp (o en Archivos, correo…) y elige «Lector personalizado» en «Abrir con»: se añade a la biblioteca en «Sin empezar», sin abrirse. Si ya lo tenías, no se duplica. También sirve «Compartir», con uno o varios libros.
 
 Si el teléfono abre siempre otra app: Ajustes → Aplicaciones → esa app → Abrir de forma predeterminada → Borrar.
 
