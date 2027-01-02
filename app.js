@@ -437,6 +437,7 @@ function nativeSpeak(startPaused) {
   AndroidTTS.play(JSON.stringify({ bookId: P.meta.id, bookTitle: P.book.title, chapters: P.book.chapters.map(c => c.title), startPaused: !!startPaused, blocks: P.units.length, items, rate: settings.rate, pitch: settings.pitch, sleepAt: P.sleepAt || 0, stopChapter: P.sleepChapter >= 0 ? P.sleepChapter : -1 }));
 }
 window.__native = {
+  onIncoming() { checkIncoming(); },
   onMedia(cmd) {
     if (!P.book || settings.engine === 'nativo') return;
     if (cmd === 'play') { if (!P.playing) play(); }
@@ -684,6 +685,7 @@ async function importFile(blob, name, existingId, quiet) {
     saveLibrary(); renderLibrary();
     const counts = book.blocks.reduce((a, b) => (a[b.k] = (a[b.k] || 0) + 1, a), {});
     if (!quiet) toast(`Listo: ${book.chapters.length} capítulos, ${counts.code || 0} bloques de código, ${counts.table || 0} tablas y ${counts.img || 0} imágenes`, 4000);
+    return id;
   } catch (e) {
     console.error(e); toast('Error al procesar ' + name + ': ' + e.message, 6000);
   } finally { ov.hidden = true; }
@@ -693,6 +695,51 @@ $('#file-input').addEventListener('change', async e => {
   if (navigator.storage && navigator.storage.persist) navigator.storage.persist().catch(() => {});
   for (const f of files) await importFile(f, f.name);
 });
+
+// Libros que llegan con «Abrir con» o «Compartir» desde otra app (sólo APK)
+async function sniffType(blob) {
+  const b = new Uint8Array(await blob.slice(0, 1024).arrayBuffer());
+  const s = String.fromCharCode(...b);
+  if (s.includes('%PDF-')) return 'pdf';
+  return s.startsWith('PK') && s.includes('application/epub+zip') ? 'epub' : null;
+}
+async function importIncoming(it) {
+  const res = await fetch('/incoming/' + it.id);
+  if (!res.ok) throw new Error('no se pudo leer');
+  const raw = await res.blob();
+  // se mira el contenido: WhatsApp no siempre da la extensión ni el tipo correctos
+  const type = await sniffType(raw) || (/\.epub$/i.test(it.name) ? 'epub' : null);
+  if (!type) { toast('«' + it.name + '» no es un PDF ni un EPUB', 5000); return; }
+  const name = it.name.replace(/\.(pdf|epub)$/i, '') + '.' + type;
+  // si ya está en la biblioteca se abre ése, con su progreso, en vez de duplicarlo
+  for (const m of library.filter(b => b.fileName === name || b.fileName === it.name)) {
+    const f = await DB.get('files', m.id);
+    if (f && f.blob.size === raw.size) return m.id;
+  }
+  return importFile(new Blob([raw], { type: type === 'pdf' ? 'application/pdf' : 'application/epub+zip' }), name);
+}
+let incomingBusy = false;
+async function checkIncoming() {
+  if (!NATIVE || !AndroidTTS.takeIncoming || incomingBusy) return;
+  incomingBusy = true;
+  try {
+    for (let items; (items = JSON.parse(AndroidTTS.takeIncoming())).length;) {
+      if (P.playing) pause();
+      if (navigator.storage && navigator.storage.persist) navigator.storage.persist().catch(() => {});
+      let id;
+      for (const it of items) {
+        try { id = await importIncoming(it) || id; }
+        catch (e) { console.error(e); toast('No se pudo añadir ' + it.name + ': ' + e.message, 6000); }
+        finally { AndroidTTS.incomingDone(it.id); }
+      }
+      if (!id) continue;
+      if (P.playing) pause();
+      if (P.book) saveProgress();
+      if (items.length === 1) await openBook(id); // un solo libro: directo al lector
+      else if (location.hash) location.hash = ''; else route();
+    }
+  } finally { incomingBusy = false; }
+}
 
 // ---------------- Lector ----------------
 async function openBook(id) {
@@ -1139,6 +1186,7 @@ $('#rate').value = settings.rate; $('#rate-val').textContent = settings.rate.toF
 updateSleepLabel();
 if (location.hash) history.replaceState(null, '', location.pathname);
 route();
+checkIncoming();
 if (!NATIVE && 'serviceWorker' in navigator && (location.protocol === 'https:' || location.hostname === 'localhost')) {
   const reloadForIsolation = () => { if (!window.crossOriginIsolated && navigator.serviceWorker.controller && !sessionStorage.getItem('lv.coi')) { sessionStorage.setItem('lv.coi', '1'); location.reload(); } };
   // el service worker añade las cabeceras que permiten usar varios núcleos para la Voz IA; hace falta recargar una vez

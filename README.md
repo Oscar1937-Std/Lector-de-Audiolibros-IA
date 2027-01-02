@@ -49,6 +49,11 @@ La versión APK usa el motor de voz del teléfono (por ejemplo SherpaTTS) desde 
 5. Huawei: Ajustes → Batería → Inicio de aplicaciones → Lector en voz → Gestionar manualmente (activa las 3 opciones).
 Las actualizaciones se instalan encima, sin perder la biblioteca.
 
+## Abrir libros desde WhatsApp (v0.11, sólo la app Android)
+Toca un PDF o EPUB en WhatsApp (o en Archivos, correo…) y elige «Lector personalizado» en «Abrir con»: se añade a la biblioteca y se abre. Si ya lo tenías, se abre donde te quedaste. También sirve «Compartir», con uno o varios libros.
+
+Si el teléfono abre siempre otra app: Ajustes → Aplicaciones → esa app → Abrir de forma predeterminada → Borrar.
+
 ## Ver en la computadora (v0.10, sólo la app Android)
 Escuchas el EPUB en el teléfono y la computadora muestra el PDF del mismo libro con la frase y la palabra que suenan resaltadas.
 1. Teléfono y computadora en la misma red WiFi. En el lector toca 🖥 y activa «Enviar la lectura a la computadora».
