@@ -18,6 +18,7 @@ import android.webkit.WebResourceResponse;
 import android.webkit.WebSettings;
 import android.webkit.WebView;
 import android.webkit.WebViewClient;
+import android.widget.Toast;
 
 import androidx.webkit.WebViewAssetLoader;
 
@@ -80,6 +81,7 @@ public class MainActivity extends Activity implements TtsService.Listener {
         final WebViewAssetLoader loader = new WebViewAssetLoader.Builder()
                 .setDomain(HOST)
                 .addPathHandler("/www/", new WwwHandler(this))
+                .addPathHandler("/incoming/", id -> Incoming.serve(this, id))
                 .build();
         web.setWebViewClient(new WebViewClient() {
             @Override public WebResourceResponse shouldInterceptRequest(WebView view, WebResourceRequest req) {
@@ -121,7 +123,24 @@ public class MainActivity extends Activity implements TtsService.Listener {
             requestPermissions(new String[]{Manifest.permission.POST_NOTIFICATIONS}, 1);
         }
         if (savedInstanceState != null) web.restoreState(savedInstanceState);
-        else web.loadUrl(START_URL);
+        else {
+            web.loadUrl(START_URL);
+            receive(getIntent());
+        }
+    }
+
+    @Override protected void onNewIntent(Intent i) { super.onNewIntent(i); receive(i); }
+
+    /** Libros abiertos o compartidos desde otra app (WhatsApp, Archivos…). */
+    private void receive(Intent i) {
+        java.util.List<Uri> uris = Incoming.uris(i);
+        if (uris.isEmpty()) return;
+        Incoming.receive(this, uris, (ok, failed) -> {
+            // si la página aún está cargando, ella misma los recoge al terminar
+            if (ok > 0) js("window.__native&&__native.onIncoming&&__native.onIncoming()");
+            if (failed > 0) runOnUiThread(() -> Toast.makeText(getApplicationContext(),
+                    "No se pudo leer el archivo. Ábrelo primero en WhatsApp para que se descargue.", Toast.LENGTH_LONG).show());
+        });
     }
 
     @Override protected void onActivityResult(int req, int res, Intent data) {
@@ -191,6 +210,9 @@ public class MainActivity extends Activity implements TtsService.Listener {
         @JavascriptInterface public void preview(String text, String lang, String voice, float rate, float pitch) {
             TtsService.preview(MainActivity.this, text, lang, voice, rate, pitch);
         }
+        // libros que llegan de otras apps
+        @JavascriptInterface public String takeIncoming() { return Incoming.take(); }
+        @JavascriptInterface public void incomingDone(String id) { Incoming.done(MainActivity.this, id); }
         // «Ver en la computadora»
         @JavascriptInterface public String linkStart() { return Link.start(MainActivity.this); }
         @JavascriptInterface public void linkStop() { Link.stop(); }
